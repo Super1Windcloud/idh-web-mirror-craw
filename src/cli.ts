@@ -1,0 +1,171 @@
+import { existsSync } from 'node:fs'
+import process from 'node:process'
+import { crawlSites, DEFAULT_OPTIONS, type CrawlOptions, mergePostImages } from './crawler.ts'
+
+interface CliArgs {
+  sites: string[]
+  outDir?: string
+  options: Omit<CrawlOptions, 'outDir' | 'log'>
+  firecrawl: boolean
+  postsOnly: boolean
+  help: boolean
+}
+
+function loadEnvFile(): void {
+  if (!existsSync('.env'))
+    return
+  try {
+    process.loadEnvFile('.env')
+  }
+  catch {
+    // ignore malformed .env, fall back to process env / CLI args
+  }
+}
+
+function envSites(): string[] {
+  return (process.env.CRAWL_SITES ?? '')
+    .split(',')
+    .map(site => site.trim())
+    .filter(Boolean)
+}
+
+function defaultOutDir(firecrawl: boolean): string {
+  return process.env.CRAWL_OUT_DIR?.trim() || (firecrawl ? 'data-firecrawl' : 'data')
+}
+
+function parseArgs(argv: string[]): CliArgs {
+  const args: CliArgs = {
+    sites: envSites(),
+    options: { ...DEFAULT_OPTIONS },
+    firecrawl: false,
+    postsOnly: false,
+    help: false,
+  }
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    const next = () => {
+      const value = argv[++i]
+      if (value === undefined)
+        throw new Error(`missing value for ${arg}`)
+      return value
+    }
+    switch (arg) {
+      case '--sites':
+        args.sites = next().split(',').map(s => s.trim()).filter(Boolean)
+        break
+      case '--out':
+        args.outDir = next()
+        break
+      case '--firecrawl':
+        args.firecrawl = true
+        break
+      case '--posts-only':
+        args.postsOnly = true
+        break
+      case '--concurrency':
+        args.options.concurrency = Number(next())
+        break
+      case '--interval':
+        args.options.minIntervalMs = Number(next())
+        break
+      case '--timeout':
+        args.options.timeoutMs = Number(next())
+        break
+      case '--retries':
+        args.options.retries = Number(next())
+        break
+      case '--max-posts':
+        args.options.maxPosts = Number(next())
+        break
+      case '--max-comment-pages':
+        args.options.maxCommentPages = Number(next())
+        break
+      case '--max-list-pages':
+        args.options.maxListPages = Number(next())
+        break
+      case '--refresh':
+        args.options.refresh = true
+        break
+      case '--no-media':
+        args.options.downloadMedia = false
+        break
+      case '--no-video':
+        args.options.includeVideo = false
+        break
+      case '-h':
+      case '--help':
+        args.help = true
+        break
+      default:
+        throw new Error(`unknown argument: ${arg}`)
+    }
+  }
+  return args
+}
+
+function showHelp(args: CliArgs): void {
+  const command = args.firecrawl ? 'crawl:firecrawl' : args.postsOnly ? 'crawl:posts' : 'crawl'
+  console.log(`Usage: npm run ${command} -- [options]
+
+Options:
+  --sites <a.com,b.com>     sites to crawl (default: CRAWL_SITES from .env)
+  --out <dir>               output directory (default: CRAWL_OUT_DIR or ${args.firecrawl ? 'data-firecrawl' : 'data'})
+  --concurrency <n>         parallel requests per site (default: ${DEFAULT_OPTIONS.concurrency})
+  --interval <ms>           minimum delay between requests (default: ${DEFAULT_OPTIONS.minIntervalMs})
+  --timeout <ms>            request timeout (default: ${DEFAULT_OPTIONS.timeoutMs})
+  --retries <n>             retries per request (default: ${DEFAULT_OPTIONS.retries})
+  --max-posts <n>           limit posts per site (0 = all)
+  --max-comment-pages <n>   comment pages per post (default: 200)
+  --max-list-pages <n>      list pages per feed (default: 4000)
+  --refresh                 ignore API caches (list caches only in posts-only mode)
+  --posts-only              merge public posts and their images, skip comments
+  --no-media                skip media downloads
+  --no-video                skip video downloads
+  -h, --help                show this help
+`)
+}
+
+async function main(): Promise<void> {
+  loadEnvFile()
+  const args = parseArgs(process.argv.slice(2))
+  if (args.help) {
+    showHelp(args)
+    return
+  }
+
+  if (args.sites.length === 0)
+    throw new Error('No sites configured: set CRAWL_SITES in .env or pass --sites')
+
+  if (args.firecrawl) {
+    const apiKey = process.env.FIRECRAWL_API_KEY?.trim() || process.env.API_KEY?.trim()
+    if (!apiKey)
+      throw new Error('Set FIRECRAWL_API_KEY or API_KEY in .env to use Firecrawl')
+    args.options.firecrawlApiKey = apiKey
+  }
+
+  const options: CrawlOptions = {
+    ...args.options,
+    outDir: args.outDir ?? defaultOutDir(args.firecrawl),
+    log: msg => console.log(msg),
+  }
+  if (args.postsOnly) {
+    await mergePostImages(args.sites, options)
+    return
+  }
+  const reports = await crawlSites(args.sites, options)
+
+  console.log('\n=== summary ===')
+  for (const report of reports) {
+    console.log(
+      `${report.site}: posts=${report.posts}/${report.postIds} comments=${report.comments} users=${report.users} `
+      + `media=${report.media.downloaded} skipped=${report.media.skipped} failed=${report.media.failed} `
+      + `bytes=${(report.media.bytes / 1024 / 1024).toFixed(1)}MB`,
+    )
+  }
+}
+
+main().catch((error) => {
+  console.error(error)
+  process.exitCode = 1
+})

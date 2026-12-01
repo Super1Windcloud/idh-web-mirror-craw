@@ -1,0 +1,113 @@
+# web-mirror-craw
+
+抓取目标站点前台公开数据的本地镜像工具（Node 26+，无需额外运行时依赖）。
+
+## 配置
+
+站点、密钥等环境相关信息不写入仓库，统一通过根目录 `.env` 注入。首次使用先复制模板：
+
+```bash
+cp .env.example .env
+```
+
+`.env` 内容示例：
+
+```dotenv
+# 目标站点，逗号分隔
+CRAWL_SITES=example-a.com,example-b.com
+# 可选：输出目录，默认 data
+CRAWL_OUT_DIR=data
+# 可选：Firecrawl 版本使用的密钥
+FIRECRAWL_API_KEY=
+```
+
+`.env` 已在 `.gitignore` 中，不会进入版本库；也可以在命令行用 `--sites` / `--out` 临时覆盖。
+
+## 数据范围
+
+只访问站点自身 H5 前端使用的公开接口（`/api/app/*`），不登录、不绕过任何付费或权限校验：
+
+- 话题分类、热门话题、话题详情、公告、站点配置、友情链接
+- 帖子列表（全站最新 + 各话题分页）、热门帖、帖子详情
+- 帖子评论（逐帖分页）
+- 帖子/评论中出现的用户公开资料（uid、昵称、头像、等级、简介等）
+- 图片 / 视频 / 头像等媒体文件
+
+需要登录才能拿到的数据（如 `user/userInfoById` 的完整资料、私信、付费内容）不会被抓取。
+
+## 用法
+
+```bash
+npm run crawl
+```
+
+常用参数：
+
+| 参数 | 说明 | 默认 |
+| --- | --- | --- |
+| `--sites` | 站点列表，逗号分隔 | `CRAWL_SITES` |
+| `--out` | 输出目录 | `CRAWL_OUT_DIR` 或 `data` |
+| `--concurrency` | 每站并发请求数 | `2` |
+| `--interval` | 请求最小间隔（毫秒） | `350` |
+| `--no-media` | 只抓 JSON，不下载媒体 | 关闭 |
+| `--no-video` | 跳过视频 | 关闭 |
+| `--max-posts` | 每站最多抓多少帖子（0 为全部） | `0` |
+| `--refresh` | 忽略本地接口缓存，强制重新请求 | 关闭 |
+
+支持断点续爬：重复执行同一条命令即可补齐未完成的帖子、评论与媒体。
+
+### 帖子图文合并
+
+```bash
+npm run crawl:posts
+```
+
+刷新目标站点的公开帖子列表，复用已有帖子详情和正文图片，补抓缺失的详情与图片。汇总写入 `data/posts-merged.jsonl`，按发布时间倒序，每行包含 `site`、`id`、`createTime`、`title`、`content` 和 `images`。图片路径相对输出目录，资源获取失败时保留原始 URL，`path` 为 `null`。同一站点按帖子 ID 去重，跨站保留各自来源。
+
+此命令跳过评论、头像和视频下载，使用已有的 `data/<host>/media/` 保存图片。
+
+## 统计
+
+```bash
+npm run stats -- --out data
+```
+
+输出每站帖子/评论/用户/媒体数量、体积与话题分布，并写入 `data/stats.json`。
+
+### Firecrawl 版本
+
+Firecrawl 密钥从 `.env` 的 `FIRECRAWL_API_KEY` 读取，兼容旧的 `API_KEY`。
+
+```bash
+npm run crawl:firecrawl -- --max-list-pages 1 --max-posts 1 --max-comment-pages 1 --no-media
+```
+
+此命令使用 Firecrawl Scrape API 获取公开 GET 接口的原始 JSON，POST 查询和媒体下载仍直连站点。默认输出到 `data-firecrawl`，沿用上表参数、输出结构和本地断点续爬。每次未命中本地缓存的 GET 会发起 Firecrawl 请求，`--max-posts` 只限制帖子详情数量，列表发现仍由 `--max-list-pages` 控制。
+
+## 输出结构
+
+```text
+data/
+  summary.json                  # 各站汇总
+  <host>/
+    api/                        # 原始接口响应（按接口/分页缓存，便于续爬与核对）
+      posts/post_<id>.json
+      comments/post_<id>_p<n>.json
+      list_lastPostNew_p<n>.json
+      topic_<id>.json
+      ...
+    posts.jsonl                 # 帖子完整数据，一行一条
+    comments.jsonl              # 评论完整数据，一行一条
+    users.jsonl                 # 由帖子/评论聚合出的公开用户资料
+    media-manifest.jsonl        # 媒体下载清单（url、本地路径、大小、类型）
+    media/                      # 图片、视频、头像
+    failures.jsonl              # 失败记录
+    report.json                 # 本次运行统计
+```
+
+## 验证
+
+```bash
+npm run typecheck
+npm test
+```
