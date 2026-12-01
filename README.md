@@ -23,9 +23,29 @@ FIRECRAWL_API_KEY=
 
 `.env` 已在 `.gitignore` 中，不会进入版本库；也可以在命令行用 `--sites` / `--out` 临时覆盖。
 
+### 站点登录授权
+
+在 `.env` 中分别填写两站登录后 API 请求头 `token` 的原始值，留空时匿名请求。
+
+```dotenv
+IDH166_AUTH_TOKEN=
+YQ141_AUTH_TOKEN=
+```
+
+也可以在 `.env` 中填写 `IDH166_LOGIN_USERNAME`、`IDH166_LOGIN_PASSWORD`、`YQ141_LOGIN_USERNAME` 和 `YQ141_LOGIN_PASSWORD`，用以下命令获取 Token。
+
+```bash
+npm run login -- idh166.com
+npm run login -- yq141.com
+```
+
+`npm run login` 会依次登录两站。打开命令显示的本地验证码图片，在终端输入当次验证码。成功后命令会更新 `.env` 中对应的 `*_AUTH_TOKEN`。
+
+`crawl` 和 `crawl:posts` 会把各自的凭证用于对应站点的 API 请求。`crawl:firecrawl` 按匿名身份抓取站点，`FIRECRAWL_API_KEY` 用于调用 Firecrawl 服务。首次对照登录结果时可指定新目录，例如 `npm run crawl:posts -- --out data/authenticated`，以读取新的接口响应。
+
 ## 数据范围
 
-只访问站点自身 H5 前端使用的公开接口（`/api/app/*`），不登录、不绕过任何付费或权限校验：
+通过站点 H5 前端使用的接口（`/api/app/*`）读取以下数据，接口可见范围由站点和账号权限决定。
 
 - 话题分类、热门话题、话题详情、公告、站点配置、友情链接
 - 帖子列表（全站最新 + 各话题分页）、热门帖、帖子详情
@@ -33,7 +53,7 @@ FIRECRAWL_API_KEY=
 - 帖子/评论中出现的用户公开资料（uid、昵称、头像、等级、简介等）
 - 图片 / 视频 / 头像等媒体文件
 
-需要登录才能拿到的数据（如 `user/userInfoById` 的完整资料、私信、付费内容）不会被抓取。
+抓取流程不调用完整用户资料和私信接口。图文导出继续按公开发布状态筛选帖子。
 
 ## 用法
 

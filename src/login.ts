@@ -1,0 +1,137 @@
+import { randomUUID } from 'node:crypto'
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import process from 'node:process'
+import { createInterface } from 'node:readline/promises'
+import { parseEnv } from 'node:util'
+
+const sites = new Map([
+  ['idh166.com', 'IDH166'],
+  ['yq141.com', 'YQ141'],
+])
+
+function updateEnv(source: string, key: string, token: string): string {
+  const expected = { ...parseEnv(source), [key]: token }
+  const quote = ['"', "'", '`'].find(character => !token.includes(character))
+  if (!quote)
+    throw new Error(`Cannot represent ${key} in .env`)
+  const assignment = `${key}=${quote}${token}${quote}`
+  const matches = (text: string) => {
+    const values = parseEnv(text)
+    return Object.keys(values).length === Object.keys(expected).length
+      && Object.entries(expected).every(([name, value]) => values[name] === value)
+  }
+
+  const pattern = new RegExp(`^([ \\t]*(?:export[ \\t]+)?)${key}[ \\t]*=[^\\r\\n]*`, 'gm')
+  let replaced = false
+  const edited = source.replace(pattern, (_, prefix: string) => {
+    if (replaced)
+      return ''
+    replaced = true
+    return prefix + assignment
+  })
+  if (replaced && matches(edited))
+    return edited
+
+  const newline = source.includes('\r\n') ? '\r\n' : '\n'
+  const separator = source && !source.endsWith('\n') ? newline : ''
+  const appended = source + separator + assignment + newline
+  if (!matches(appended))
+    throw new Error(`Cannot update ${key} without changing other .env settings`)
+  return appended
+}
+
+async function saveToken(key: string, token: string): Promise<void> {
+  const lockDir = '.env.login-lock'
+  const draft = path.join(lockDir, 'env')
+  await fs.mkdir(lockDir, { mode: 0o700 })
+  try {
+    const current = await fs.readFile('.env', 'utf8')
+    await fs.writeFile(draft, updateEnv(current, key, token), { flag: 'wx', mode: 0o600 })
+    await fs.rename(draft, '.env')
+  }
+  finally {
+    await fs.rm(lockDir, { recursive: true, force: true })
+  }
+}
+
+async function login(site: string, username: string, password: string): Promise<string> {
+  const origin = `https://${site}`
+  const uuid = randomUUID()
+  const captchaUrl = new URL('/api/captcha.jpg', origin)
+  captchaUrl.searchParams.set('uuid', uuid)
+  const image = await fetch(captchaUrl, { redirect: 'error', signal: AbortSignal.timeout(20_000) })
+  if (!image.ok || !image.headers.get('content-type')?.startsWith('image/jpeg'))
+    throw new Error(`[${site}] Could not load the CAPTCHA image (HTTP ${image.status})`)
+
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'crawl-login-'))
+  try {
+    const file = path.join(folder, `${site}.jpg`)
+    await fs.writeFile(file, Buffer.from(await image.arrayBuffer()), { mode: 0o600 })
+    console.log(`[${site}] Open CAPTCHA image: ${file}`)
+    const prompt = createInterface({ input: process.stdin, output: process.stdout })
+    let captcha: string
+    try {
+      captcha = (await prompt.question(`[${site}] CAPTCHA: `)).trim()
+    }
+    finally {
+      prompt.close()
+    }
+    if (!captcha)
+      throw new Error(`[${site}] No CAPTCHA entered`)
+
+    const response = await fetch(new URL('/api/app/user/passwordLogin', origin), {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(20_000),
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password, uuid, captcha }),
+    })
+    if (!response.ok)
+      throw new Error(`[${site}] Login failed (HTTP ${response.status})`)
+
+    const result = await response.json().catch(() => null) as { code?: unknown; token?: unknown } | null
+    const code = String(result?.code)
+    if (code !== '0') {
+      const detail = /^\d{3}$/.test(code) ? ` (API code ${code})` : ''
+      throw new Error(`[${site}] Login failed${detail}. Check the credentials and CAPTCHA.`)
+    }
+    if (typeof result?.token !== 'string' || !/^[\x21-\x7e]+$/.test(result.token))
+      throw new Error(`[${site}] Login response did not contain a valid token`)
+    return result.token
+  }
+  finally {
+    await fs.rm(folder, { recursive: true, force: true })
+  }
+}
+
+async function main(): Promise<void> {
+  const args = process.argv.slice(2)
+  if (args.some(arg => arg === '--help' || arg === '-h')) {
+    console.log('Usage: npm run login -- [idh166.com] [yq141.com]')
+    return
+  }
+  const selected = args.length ? [...new Set(args)] : [...sites.keys()]
+  if (selected.some(site => !sites.has(site)))
+    throw new Error('Supported login sites are idh166.com and yq141.com')
+
+  process.loadEnvFile('.env')
+  const accounts = selected.map(site => {
+    const prefix = sites.get(site)
+    const username = process.env[`${prefix}_LOGIN_USERNAME`]?.trim()
+    const password = process.env[`${prefix}_LOGIN_PASSWORD`]
+    if (!username || !password)
+      throw new Error(`Set ${prefix}_LOGIN_USERNAME and ${prefix}_LOGIN_PASSWORD in .env`)
+    return { site, username, password, tokenKey: `${prefix}_AUTH_TOKEN` }
+  })
+  for (const { site, username, password, tokenKey } of accounts) {
+    await saveToken(tokenKey, await login(site, username, password))
+    console.log(`[${site}] Updated ${tokenKey} in .env`)
+  }
+}
+
+main().catch((error) => {
+  console.error(error instanceof Error ? error.message : 'Login failed')
+  process.exitCode = 1
+})

@@ -8,6 +8,8 @@ export interface RequestOptions {
   retries: number
 }
 
+export class SiteAuthError extends Error {}
+
 const USER_AGENT =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1'
 
@@ -46,11 +48,15 @@ export class NativeCrawler {
   readonly origin: string
   private readonly sem: Semaphore
   protected readonly opts: RequestOptions
+  private readonly siteToken?: string
   private nextSlot = 0
 
-  constructor(origin: string, opts: RequestOptions) {
+  constructor(origin: string, opts: RequestOptions, siteToken?: string) {
+    if (siteToken && !/^[\x21-\x7e]+$/.test(siteToken))
+      throw new SiteAuthError(`Invalid site token for ${origin}`)
     this.origin = origin
     this.opts = opts
+    this.siteToken = siteToken
     this.sem = new Semaphore(opts.concurrency)
   }
 
@@ -111,7 +117,7 @@ export class NativeCrawler {
   }
 
   protected async getJsonText(url: URL): Promise<string> {
-    const res = await this.fetchWithRetry(url.toString(), {
+    const res = await this.fetchApi(url, {
       headers: { Accept: 'application/json' },
     })
     return res.text()
@@ -119,7 +125,7 @@ export class NativeCrawler {
 
   async postJson<T = any>(apiPath: string, body: Record<string, unknown> = {}): Promise<T> {
     const url = new URL(`/api/app/${apiPath}`, this.origin)
-    const res = await this.fetchWithRetry(url.toString(), {
+    const res = await this.fetchApi(url, {
       method: 'POST',
       headers: {
         Accept: 'application/json',
@@ -130,18 +136,38 @@ export class NativeCrawler {
     return this.parseJson<T>(await res.text(), url)
   }
 
+  private async fetchApi(url: URL, init: RequestInit): Promise<Response> {
+    if (!this.siteToken || url.origin !== new URL(this.origin).origin)
+      return this.fetchWithRetry(url.toString(), init)
+
+    const res = await this.fetchWithRetry(url.toString(), {
+      ...init,
+      redirect: 'error',
+      headers: { ...init.headers, token: this.siteToken },
+    })
+    if (res.status === 401) {
+      await res.body?.cancel()
+      throw new SiteAuthError(`Site token rejected by ${url.hostname} (HTTP 401)`)
+    }
+    return res
+  }
+
   private parseJson<T>(text: string, url: URL): T {
+    let data: T & { code?: number; msg?: string }
     try {
-      const data = JSON.parse(text) as T & { code?: number; msg?: string }
-      if (data && typeof data === 'object' && data.code === 500)
-        throw new Error(`API error: ${data.msg ?? 'code 500'}`)
-      return data
+      data = JSON.parse(text) as T & { code?: number; msg?: string }
     }
-    catch (error) {
-      if (error instanceof Error && error.message.startsWith('API error'))
-        throw error
-      throw new Error(`Invalid JSON from ${url.pathname}: ${text.slice(0, 120)}`)
+    catch {
+      const preview = this.siteToken ? '' : `: ${text.slice(0, 120)}`
+      throw new Error(`Invalid JSON from ${url.pathname}${preview}`)
     }
+    if (this.siteToken && String(data?.code) === '401')
+      throw new SiteAuthError(`Site token rejected by ${url.hostname} (API code 401)`)
+    if (data && typeof data === 'object' && data.code === 500) {
+      const message = String(data.msg ?? 'code 500')
+      throw new Error(`API error: ${this.siteToken ? message.replaceAll(this.siteToken, '[redacted]') : message}`)
+    }
+    return data
   }
 
   async downloadTo(url: string, filePath: string, imageOnly = false): Promise<{ bytes: number; contentType: string }> {

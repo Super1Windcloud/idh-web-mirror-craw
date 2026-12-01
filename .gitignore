@@ -4,6 +4,7 @@ data
 data-firecrawl
 .env
 .env.local
+.env.login-lock/
 .probe
 *.log
 .DS_Store

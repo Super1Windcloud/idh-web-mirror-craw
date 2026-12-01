@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { FirecrawlAccountError, FirecrawlCrawler } from './firecrawl-crawler.ts'
-import { NativeCrawler, type RequestOptions } from './native-crawler.ts'
+import { NativeCrawler, type RequestOptions, SiteAuthError } from './native-crawler.ts'
 
 export interface CrawlOptions extends RequestOptions {
   outDir: string
@@ -12,6 +12,7 @@ export interface CrawlOptions extends RequestOptions {
   maxCommentPages: number
   maxListPages: number
   firecrawlApiKey?: string
+  siteAuthTokens?: ReadonlyMap<string, string | undefined>
   log: (msg: string) => void
 }
 
@@ -226,7 +227,7 @@ export class SiteCrawler {
     const origin = `https://${host}`
     this.http = opts.firecrawlApiKey
       ? new FirecrawlCrawler(origin, opts, opts.firecrawlApiKey)
-      : new NativeCrawler(origin, opts)
+      : new NativeCrawler(origin, opts, opts.siteAuthTokens?.get(host.toLowerCase()))
     this.postsFile = new JsonlFile(path.join(this.baseDir, 'posts.jsonl'))
     this.commentsFile = new JsonlFile(path.join(this.baseDir, 'comments.jsonl'))
     this.usersFile = new JsonlFile(path.join(this.baseDir, 'users.jsonl'))
@@ -783,7 +784,7 @@ export class SiteCrawler {
   }
 
   private recordFailure(kind: string, id: string | number, error: unknown): void {
-    if (error instanceof FirecrawlAccountError)
+    if (error instanceof FirecrawlAccountError || error instanceof SiteAuthError)
       throw error
     const message = error instanceof Error ? error.message : String(error)
     if (this.failures.length < 5000)

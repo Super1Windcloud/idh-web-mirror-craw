@@ -147,6 +147,10 @@ async function main(): Promise<void> {
   const options: CrawlOptions = {
     ...args.options,
     outDir: args.outDir ?? defaultOutDir(args.firecrawl),
+    siteAuthTokens: args.firecrawl ? undefined : new Map([
+      ['idh166.com', process.env.IDH166_AUTH_TOKEN?.trim()],
+      ['yq141.com', process.env.YQ141_AUTH_TOKEN?.trim()],
+    ]),
     log: msg => console.log(msg),
   }
   if (args.postsOnly) {
