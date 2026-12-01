@@ -509,18 +509,35 @@ export class SiteCrawler {
     await this.fetchStaticInfo(true)
     await this.fetchTopics(false)
     await this.enumeratePostIds()
+    if (this.failures.length) {
+      await this.failuresFile.flush()
+      throw new Error(`[${this.host}] post discovery incomplete: ${this.failures[0].message}`)
+    }
 
     const previous = await readJsonl<PostRecord>(path.join(this.baseDir, 'posts.jsonl'))
     const saved = new Map(previous.map(post => [post.id, post]))
-    const ids = [...this.postIds]
+    const detailDir = path.join(this.apiDir, 'posts')
+    const detailFiles = await fs.readdir(detailDir).catch((error) => {
+      if (error.code === 'ENOENT')
+        return []
+      throw error
+    })
+    const candidates = new Set([...this.postIds, ...saved.keys()])
+    for (const file of detailFiles) {
+      const match = /^post_(\d+)\.json$/.exec(file)
+      if (match)
+        candidates.add(Number(match[1]))
+    }
+    const ids = [...candidates]
     const limit = this.opts.maxPosts > 0 ? this.opts.maxPosts : ids.length
     const posts: PostImageRecord[] = []
     await this.mapLimit(ids.slice(0, limit), this.opts.concurrency, async (id) => {
-      let post = saved.get(id)
+      const listed = this.postIds.has(id)
+      let post = listed ? saved.get(id) : undefined
       if (!post) {
         try {
-          const file = path.join(this.apiDir, 'posts', `post_${id}.json`)
-          const response = await this.cachedJson<ApiResponse<PostRecord>>(file, () => this.http.getJson('post/detail', { id }), false)
+          const file = path.join(detailDir, `post_${id}.json`)
+          const response = await this.cachedJson<ApiResponse<PostRecord>>(file, () => this.http.getJson('post/detail', { id }), !listed)
           if (response.code !== 0 || response.result?.id !== id)
             throw new Error(`code=${response.code} ${response.msg ?? ''}`)
           post = response.result
@@ -571,7 +588,7 @@ export class SiteCrawler {
           image.path = null
       }
     }
-    this.log(`[${this.host}] posts=${posts.length}/${ids.length} post-errors=${this.stats.postsFailed} `
+    this.log(`[${this.host}] posts=${posts.length}/${ids.length} listed=${this.postIds.size} post-errors=${this.stats.postsFailed} `
       + `images=${local.size}/${this.mediaTasks.length} downloaded=${this.stats.mediaDownloaded} failures=${this.failures.length}`)
     return posts
   }

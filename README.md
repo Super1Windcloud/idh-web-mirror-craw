@@ -62,7 +62,7 @@ npm run crawl
 npm run crawl:posts
 ```
 
-刷新目标站点的公开帖子列表，复用已有帖子详情和正文图片，补抓缺失的详情与图片。汇总写入 `data/posts-merged.jsonl`，按发布时间倒序，每行包含 `site`、`id`、`createTime`、`title`、`content` 和 `images`。图片路径相对输出目录，资源获取失败时保留原始 URL，`path` 为 `null`。同一站点按帖子 ID 去重，跨站保留各自来源。
+刷新目标站点的公开帖子列表，复用已有帖子详情和正文图片，补抓缺失的详情与图片。历史帖子从列表消失时重新核对公开详情，仍可读取的帖子也会纳入。汇总写入 `data/posts-merged.jsonl`，按发布时间倒序，每行包含 `site`、`id`、`createTime`、`title`、`content` 和 `images`。图片路径相对输出目录，资源获取失败时保留原始 URL，`path` 为 `null`。同一站点按帖子 ID 去重，跨站保留各自来源。
 
 此命令跳过评论、头像和视频下载，使用已有的 `data/<host>/media/` 保存图片。
 
