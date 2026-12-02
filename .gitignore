@@ -8,3 +8,4 @@ data-firecrawl
 .probe
 *.log
 .DS_Store
+authenticated_macos/
