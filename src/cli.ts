@@ -1,6 +1,8 @@
 import { existsSync } from 'node:fs'
 import process from 'node:process'
+import { crawlPostArchive } from './archive.ts'
 import { crawlSites, DEFAULT_OPTIONS, type CrawlOptions, mergePostImages } from './crawler.ts'
+import { configuredSiteTokens } from './login.ts'
 
 interface CliArgs {
   sites: string[]
@@ -8,6 +10,7 @@ interface CliArgs {
   options: Omit<CrawlOptions, 'outDir' | 'log'>
   firecrawl: boolean
   postsOnly: boolean
+  archive: boolean
   help: boolean
 }
 
@@ -29,8 +32,10 @@ function envSites(): string[] {
     .filter(Boolean)
 }
 
-function defaultOutDir(firecrawl: boolean): string {
-  return process.env.CRAWL_OUT_DIR?.trim() || (firecrawl ? 'data-firecrawl' : 'data')
+function defaultOutDir(args: CliArgs): string {
+  if (args.archive)
+    return 'data/authenticated'
+  return process.env.CRAWL_OUT_DIR?.trim() || (args.firecrawl ? 'data-firecrawl' : 'data')
 }
 
 function parseArgs(argv: string[]): CliArgs {
@@ -39,6 +44,7 @@ function parseArgs(argv: string[]): CliArgs {
     options: { ...DEFAULT_OPTIONS },
     firecrawl: false,
     postsOnly: false,
+    archive: false,
     help: false,
   }
 
@@ -62,6 +68,9 @@ function parseArgs(argv: string[]): CliArgs {
         break
       case '--posts-only':
         args.postsOnly = true
+        break
+      case '--archive':
+        args.archive = true
         break
       case '--concurrency':
         args.options.concurrency = Number(next())
@@ -105,12 +114,12 @@ function parseArgs(argv: string[]): CliArgs {
 }
 
 function showHelp(args: CliArgs): void {
-  const command = args.firecrawl ? 'crawl:firecrawl' : args.postsOnly ? 'crawl:posts' : 'crawl'
+  const command = args.archive ? 'crawl:archive' : args.firecrawl ? 'crawl:firecrawl' : args.postsOnly ? 'crawl:posts' : 'crawl'
   console.log(`Usage: npm run ${command} -- [options]
 
 Options:
   --sites <a.com,b.com>     sites to crawl (default: CRAWL_SITES from .env)
-  --out <dir>               output directory (default: CRAWL_OUT_DIR or ${args.firecrawl ? 'data-firecrawl' : 'data'})
+  --out <dir>               output directory (default: ${defaultOutDir(args)})
   --concurrency <n>         parallel requests per site (default: ${DEFAULT_OPTIONS.concurrency})
   --interval <ms>           minimum delay between requests (default: ${DEFAULT_OPTIONS.minIntervalMs})
   --timeout <ms>            request timeout (default: ${DEFAULT_OPTIONS.timeoutMs})
@@ -118,8 +127,9 @@ Options:
   --max-posts <n>           limit posts per site (0 = all)
   --max-comment-pages <n>   comment pages per post (default: 200)
   --max-list-pages <n>      list pages per feed (default: 4000)
-  --refresh                 ignore API caches (list caches only in posts-only mode)
+  --refresh                 ignore API caches (list caches only in posts and archive modes)
   --posts-only              merge public posts and their images, skip comments
+  --archive                 crawl public post images and build a deduplicated offline HTML page
   --no-media                skip media downloads
   --no-video                skip video downloads
   -h, --help                show this help
@@ -146,12 +156,13 @@ async function main(): Promise<void> {
 
   const options: CrawlOptions = {
     ...args.options,
-    outDir: args.outDir ?? defaultOutDir(args.firecrawl),
-    siteAuthTokens: args.firecrawl ? undefined : new Map([
-      ['idh166.com', process.env.IDH166_AUTH_TOKEN?.trim()],
-      ['yq141.com', process.env.YQ141_AUTH_TOKEN?.trim()],
-    ]),
+    outDir: args.outDir ?? defaultOutDir(args),
+    siteAuthTokens: args.firecrawl ? undefined : configuredSiteTokens(),
     log: msg => console.log(msg),
+  }
+  if (args.archive) {
+    await crawlPostArchive(args.sites, options)
+    return
   }
   if (args.postsOnly) {
     await mergePostImages(args.sites, options)

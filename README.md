@@ -86,6 +86,18 @@ npm run crawl:posts
 
 此命令跳过评论、头像和视频下载，使用已有的 `data/<host>/media/` 保存图片。
 
+### 一键生成离线图文 HTML
+
+```bash
+npm run crawl:archive
+```
+
+命令读取 `.env` 中的 `CRAWL_SITES` 和站点授权，刷新公开帖子列表，复用缓存详情和图片，再生成 `data/authenticated/posts-merged.jsonl` 与 `data/authenticated/index.html`。可通过 `--out` 指定其他目录，例如 `npm run crawl:archive -- --out data/new-archive`。
+
+已配置账号和密码的站点，Token 缺失或过期时会在交互终端提示输入图片验证码。站点登录配置留空时按匿名身份请求。默认使用原生直连。
+
+HTML 按正文去重，以最新一篇为展示记录，保留各来源帖子 ID 并合并不同图片。页面可离线浏览，支持搜索、站点筛选、分页和系统深浅色主题。移动页面时请一并保留同一输出目录下的站点图片目录。
+
 ## 统计
 
 ```bash

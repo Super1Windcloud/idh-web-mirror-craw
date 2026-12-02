@@ -11,6 +11,15 @@ const sites = new Map([
   ['yq141.com', 'YQ141'],
 ])
 
+export function configuredSiteTokens(): Map<string, string | undefined> {
+  return new Map([...sites].map(([site, prefix]) => [site, process.env[`${prefix}_AUTH_TOKEN`]?.trim()]))
+}
+
+export function hasSiteLogin(site: string): boolean {
+  const prefix = sites.get(site)
+  return Boolean(prefix && process.env[`${prefix}_LOGIN_USERNAME`]?.trim() && process.env[`${prefix}_LOGIN_PASSWORD`])
+}
+
 function updateEnv(source: string, key: string, token: string): string {
   const expected = { ...parseEnv(source), [key]: token }
   const quote = ['"', "'", '`'].find(character => !token.includes(character))
@@ -106,32 +115,40 @@ async function login(site: string, username: string, password: string): Promise<
   }
 }
 
-async function main(): Promise<void> {
-  const args = process.argv.slice(2)
-  if (args.some(arg => arg === '--help' || arg === '-h')) {
-    console.log('Usage: npm run login -- [idh166.com] [yq141.com]')
-    return
-  }
-  const selected = args.length ? [...new Set(args)] : [...sites.keys()]
-  if (selected.some(site => !sites.has(site)))
-    throw new Error('Supported login sites are idh166.com and yq141.com')
-
-  process.loadEnvFile('.env')
-  const accounts = selected.map(site => {
+export async function loginSites(selected: string[]): Promise<Map<string, string>> {
+  const accounts = [...new Set(selected)].map(site => {
     const prefix = sites.get(site)
+    if (!prefix)
+      throw new Error('Supported login sites are idh166.com and yq141.com')
     const username = process.env[`${prefix}_LOGIN_USERNAME`]?.trim()
     const password = process.env[`${prefix}_LOGIN_PASSWORD`]
     if (!username || !password)
       throw new Error(`Set ${prefix}_LOGIN_USERNAME and ${prefix}_LOGIN_PASSWORD in .env`)
     return { site, username, password, tokenKey: `${prefix}_AUTH_TOKEN` }
   })
+  const tokens = new Map<string, string>()
   for (const { site, username, password, tokenKey } of accounts) {
-    await saveToken(tokenKey, await login(site, username, password))
+    const token = await login(site, username, password)
+    await saveToken(tokenKey, token)
+    tokens.set(site, token)
     console.log(`[${site}] Updated ${tokenKey} in .env`)
   }
+  return tokens
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.message : 'Login failed')
-  process.exitCode = 1
-})
+async function main(): Promise<void> {
+  const args = process.argv.slice(2)
+  if (args.some(arg => arg === '--help' || arg === '-h')) {
+    console.log('Usage: npm run login -- [idh166.com] [yq141.com]')
+    return
+  }
+  process.loadEnvFile('.env')
+  await loginSites(args.length ? args : [...sites.keys()])
+}
+
+if (import.meta.main) {
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : 'Login failed')
+    process.exitCode = 1
+  })
+}

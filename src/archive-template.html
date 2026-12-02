@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>帖子图文档案 · 正文去重</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --paper: #f6f4ee;
+    --surface: #fffefa;
+    --ink: #20271f;
+    --muted: #5c675b;
+    --line: #d9ddd2;
+    --accent: #285842;
+    --accent-soft: #e9f0e7;
+    font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #141a17;
+      --surface: #1d2621;
+      --ink: #edf4ee;
+      --muted: #b1c2b7;
+      --line: #6e8275;
+      --accent: #a4dbbd;
+      --accent-soft: #30453a;
+    }
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; min-height: 100vh; color: var(--ink); background: var(--paper); }
+  a { color: var(--accent); }
+  a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+  }
+  .container { max-width: 1180px; margin: auto; padding: 0 28px; }
+  header { background: var(--surface); border-bottom: 1px solid var(--line); }
+  .masthead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding-top: 30px;
+    padding-bottom: 24px;
+  }
+  h1 { margin: 0; font-size: clamp(1.7rem, 3.8vw, 2.7rem); letter-spacing: -.035em; line-height: 1.15; }
+  main.container { padding-block: 22px 32px; }
+  .filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(160px, .3fr); gap: 14px; }
+  label { display: grid; gap: 6px; color: var(--muted); font-size: .88rem; font-weight: 600; min-width: 0; }
+  input, select, button {
+    font: inherit;
+    color: var(--ink);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    min-height: 42px;
+  }
+  input, select { width: 100%; padding: 9px 11px; }
+  input::placeholder { color: var(--muted); opacity: 1; }
+  .status { color: var(--muted); margin: 17px 0; font-size: .92rem; }
+  .posts { display: grid; align-items: start; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 15px; }
+  article { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; min-width: 0; }
+  .hero { display: block; background: var(--accent-soft); border-radius: 11px 11px 0 0; overflow: hidden; }
+  .hero img { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; }
+  .entry { padding: 15px; }
+  .meta { color: var(--muted); font-size: .78rem; margin: 0 0 8px; overflow-wrap: anywhere; }
+  h2 { font-size: 1.05rem; line-height: 1.42; margin: 0 0 8px; overflow-wrap: anywhere; }
+  .body-copy {
+    margin: 0;
+    font-size: .91rem;
+    line-height: 1.65;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 4;
+  }
+  article[data-expanded="true"] .body-copy { display: block; }
+  .expand { color: var(--accent); border: 0; padding: 0; min-height: 34px; display: block; margin: 8px 0 -4px; background: none; font-size: .87rem; font-weight: 600; }
+  button { cursor: pointer; }
+  button:disabled { color: var(--muted); opacity: .52; cursor: default; }
+  .gallery { margin-top: 12px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .gallery img { aspect-ratio: 1; object-fit: cover; display: block; width: 100%; border-radius: 6px; background: var(--accent-soft); }
+  .empty { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--muted); padding: 16px; }
+  .pages { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; margin-top: 20px; }
+  .pages button { padding: 8px 13px; }
+  #page { color: var(--muted); min-width: 92px; text-align: center; white-space: nowrap; }
+  @media (max-width: 860px) {
+    .posts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 560px) {
+    .container { padding-inline: 16px; }
+    .masthead { padding-top: 20px; padding-bottom: 17px; }
+    .filters, .posts { grid-template-columns: minmax(0, 1fr); }
+    .filters { gap: 9px; }
+  }
+</style>
+<header>
+  <div class="container masthead">
+    <h1>帖子图文档案</h1>
+  </div>
+</header>
+<main class="container" id="main">
+  <div class="filters">
+    <label for="search">搜索帖子
+      <input type="search" id="search" placeholder="标题、正文或帖子 ID" autocomplete="off">
+    </label>
+    <label for="site">来源站点
+      <select id="site">
+        <option value="">全部站点</option>
+      </select>
+    </label>
+  </div>
+  <p class="status" id="status" role="status"></p>
+  <p class="empty" id="empty" hidden>没有符合条件的帖子。</p>
+  <section class="posts" id="posts" aria-label="帖子"></section>
+  <nav class="pages" id="pages" aria-label="分页">
+    <button type="button" id="previous">上一页</button>
+    <span id="page"></span>
+    <button type="button" id="next">下一页</button>
+  </nav>
+</main>
+<script type="application/json" id="post-data"><!-- ARCHIVE_POSTS --></script>
+<script>
+  'use strict'
+
+  const posts = JSON.parse(document.querySelector('#post-data').textContent)
+  const pack = number => number.toLocaleString('zh-CN')
+  const pageSize = 12
+  const search = document.querySelector('#search')
+  const site = document.querySelector('#site')
+  const status = document.querySelector('#status')
+  const gallery = document.querySelector('#posts')
+  const empty = document.querySelector('#empty')
+  const pages = document.querySelector('#pages')
+  const previous = document.querySelector('#previous')
+  const next = document.querySelector('#next')
+  const page = document.querySelector('#page')
+  const searchable = posts.map(post => ({
+    post,
+    text: [post.title, post.content, ...post.sources.map(source => source.id)].join('\n').toLocaleLowerCase(),
+  }))
+  let shown = posts
+  let currentPage = 1
+
+  for (const domain of [...new Set(posts.flatMap(post => post.sources.map(source => source.site)))].sort()) {
+    const option = document.createElement('option')
+    option.value = domain
+    option.textContent = domain
+    site.append(option)
+  }
+
+  function element(tag, text, className) {
+    const node = document.createElement(tag)
+    if (text) node.textContent = text
+    if (className) node.className = className
+    return node
+  }
+
+  function imageLink(image, className, index) {
+    const link = element('a', '', className)
+    link.href = image.path
+    link.target = '_blank'
+    link.rel = 'noopener'
+    const img = element('img')
+    img.src = image.path
+    img.alt = '查看第 ' + index + ' 张帖子图片'
+    img.loading = 'lazy'
+    img.decoding = 'async'
+    link.append(img)
+    return link
+  }
+
+  function postCard(post) {
+    const article = element('article')
+    const images = post.images.filter(image => image.path)
+    if (images.length) article.append(imageLink(images[0], 'hero', 1))
+    const body = element('div', '', 'entry')
+    const sources = post.sources.map(source => source.site + ' #' + source.id).join(' / ')
+    const meta = [sources, post.createTime].filter(Boolean)
+    body.append(element('p', meta.join(' · '), 'meta'))
+    body.append(element('h2', post.title || '无标题'))
+    if (post.content) body.append(element('p', post.content, 'body-copy'))
+    if (post.content || images.length > 1) {
+      const label = !post.content ? '展开图片' : images.length > 1 ? '展开正文和图片' : '展开正文'
+      const toggle = element('button', label, 'expand')
+      const photos = element('div', '', 'gallery')
+      photos.hidden = true
+      toggle.type = 'button'
+      toggle.setAttribute('aria-expanded', 'false')
+      toggle.addEventListener('click', () => {
+        const expanded = article.dataset.expanded !== 'true'
+        article.dataset.expanded = String(expanded)
+        toggle.setAttribute('aria-expanded', String(expanded))
+        toggle.textContent = expanded ? '收起' : label
+        if (!photos.childElementCount && expanded) {
+          for (const [index, image] of images.slice(1).entries())
+            photos.append(imageLink(image, '', index + 2))
+        }
+        photos.hidden = !expanded || images.length < 2
+      })
+      body.append(toggle, photos)
+    }
+    article.append(body)
+    return article
+  }
+
+  function render() {
+    const total = Math.max(1, Math.ceil(shown.length / pageSize))
+    const start = (currentPage - 1) * pageSize
+    const cards = shown.slice(start, start + pageSize).map(postCard)
+    gallery.replaceChildren(...cards)
+    status.textContent = '显示 ' + pack(shown.length) + ' 篇，共 ' + pack(posts.length) + ' 篇'
+    empty.hidden = shown.length !== 0
+    pages.hidden = total < 2
+    previous.disabled = currentPage === 1
+    next.disabled = currentPage >= total
+    page.textContent = '第 ' + pack(currentPage) + ' / ' + pack(total) + ' 页'
+  }
+
+  function filter() {
+    const needle = search.value.trim().toLocaleLowerCase()
+    shown = searchable.filter(({post, text}) => (!site.value || post.sources.some(source => source.site === site.value)) && (!needle || text.includes(needle))).map(({post}) => post)
+    currentPage = 1
+    render()
+  }
+
+  function changePage(offset) {
+    currentPage += offset
+    render()
+    document.querySelector('#main').scrollIntoView({ block: 'start' })
+  }
+
+  search.addEventListener('input', filter)
+  site.addEventListener('change', filter)
+  previous.addEventListener('click', () => changePage(-1))
+  next.addEventListener('click', () => changePage(1))
+  render()
+</script>
+</html>

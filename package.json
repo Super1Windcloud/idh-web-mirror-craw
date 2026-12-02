@@ -27,6 +27,7 @@
     "login": "node src/login.ts",
     "crawl": "node src/cli.ts",
     "crawl:posts": "node src/cli.ts --posts-only --refresh",
+    "crawl:archive": "node src/cli.ts --archive --refresh",
     "crawl:firecrawl": "node --env-file-if-exists=.env src/cli.ts --firecrawl",
     "stats": "node src/summarize.ts",
     "typecheck": "tsc --noEmit",

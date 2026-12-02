@@ -131,7 +131,7 @@ interface MediaItem {
   sourceId: string | number
 }
 
-interface PostImageRecord {
+export interface PostImageRecord {
   site: string
   id: number
   createTime: string
@@ -803,15 +803,23 @@ export class SiteCrawler {
 
   private async mapLimit<T>(items: T[], limit: number, fn: (item: T, index: number) => Promise<void>): Promise<void> {
     let cursor = 0
+    let failure: { error: unknown } | undefined
     const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
-      for (;;) {
+      while (!failure) {
         const index = cursor++
         if (index >= items.length)
           return
-        await fn(items[index], index)
+        try {
+          await fn(items[index], index)
+        }
+        catch (error) {
+          failure ??= { error }
+        }
       }
     })
     await Promise.all(workers)
+    if (failure)
+      throw failure.error
   }
 }
 
@@ -836,12 +844,23 @@ export async function mergePostImages(sites: string[], options: CrawlOptions): P
     for (const post of await crawler.runPostImages())
       posts.push(post)
   }
-  posts.sort((a, b) => b.createTime.localeCompare(a.createTime) || a.site.localeCompare(b.site) || a.id - b.id)
+  await writeMergedPostImages(posts.sort(comparePostImages), options)
+}
 
+export function comparePostImages(a: PostImageRecord, b: PostImageRecord): number {
+  return b.createTime.localeCompare(a.createTime) || a.site.localeCompare(b.site) || a.id - b.id
+}
+
+export async function writeMergedPostImages(posts: PostImageRecord[], options: CrawlOptions): Promise<void> {
   await fs.mkdir(options.outDir, { recursive: true })
   const output = path.join(options.outDir, 'posts-merged.jsonl')
   const temporary = `${output}.${process.pid}.part`
-  await fs.writeFile(temporary, posts.map(post => `${JSON.stringify(post)}\n`).join(''))
-  await fs.rename(temporary, output)
+  try {
+    await fs.writeFile(temporary, posts.map(post => `${JSON.stringify(post)}\n`).join(''))
+    await fs.rename(temporary, output)
+  }
+  finally {
+    await fs.rm(temporary, { force: true })
+  }
   options.log(`merged ${posts.length} posts -> ${output}`)
 }

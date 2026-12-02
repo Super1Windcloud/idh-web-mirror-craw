@@ -161,8 +161,9 @@ export class NativeCrawler {
       const preview = this.siteToken ? '' : `: ${text.slice(0, 120)}`
       throw new Error(`Invalid JSON from ${url.pathname}${preview}`)
     }
-    if (this.siteToken && String(data?.code) === '401')
-      throw new SiteAuthError(`Site token rejected by ${url.hostname} (API code 401)`)
+    const code = String(data?.code)
+    if (this.siteToken && (code === '401' || code === '420'))
+      throw new SiteAuthError(`Site token rejected by ${url.hostname} (API code ${code})`)
     if (data && typeof data === 'object' && data.code === 500) {
       const message = String(data.msg ?? 'code 500')
       throw new Error(`API error: ${this.siteToken ? message.replaceAll(this.siteToken, '[redacted]') : message}`)
