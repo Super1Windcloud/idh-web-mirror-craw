@@ -1,0 +1,62 @@
+set windows-shell := ["pwsh", "-NoLogo", "-Command"]
+set dotenv-load := true
+
+# 列出全部命令
+default:
+    @just --list
+
+# 用 tsdown 把 src 打包到 dist
+build:
+    npm run build
+
+# 监听源码并重新打包
+dev:
+    npm run dev
+
+# TypeScript 类型检查，不写出文件
+typecheck:
+    npm run typecheck
+
+# 运行 Vitest；不带参数时进入监听模式，可加 run 只跑一轮
+test *args:
+    npm test -- {{args}}
+
+# 按 .env 账号密码登录并回写 token；省略站点时登录 idh166.com 和 yq141.com
+login *sites:
+    npm run login -- {{sites}}
+
+# 全量抓取列表、详情、评论和媒体到 CRAWL_OUT_DIR（默认 data），重复执行续爬
+crawl *args:
+    npm run crawl -- {{args}}
+
+# 只补 data 中没有的帖子；不覆盖、不删除已有文件，并跳过 deleted-posts.jsonl
+crawl-incremental *args:
+    npm run crawl:incremental -- {{args}}
+
+# 刷新公开列表，合并帖子正文和图片到 posts-merged.jsonl，跳过评论与视频
+crawl-posts *args:
+    npm run crawl:posts -- {{args}}
+
+# 刷新公开列表并生成 data/authenticated 的 posts-merged.jsonl 与 index.html
+archive *args:
+    npm run archive -- {{args}}
+
+# 在 127.0.0.1 提供离线归档，默认目录 data/authenticated，端口 ARCHIVE_PORT（4173）
+server *args:
+    npm run server -- {{args}}
+
+# 用 Firecrawl 抓取公开 GET JSON；需要 FIRECRAWL_API_KEY，媒体仍直连下载
+crawl-firecrawl *args:
+    npm run crawl:firecrawl -- {{args}}
+
+# 统计帖子、评论、用户、媒体和话题，写入 <目录>/stats.json
+stats out='data':
+    npm run stats -- --out {{out}}
+
+# 按 Conventional Commits 提升版本号
+release *args:
+    npm run release -- {{args}}
+
+# 发布前构建；npm publish 会自动执行这条
+prepublish:
+    npm run prepublishOnly
