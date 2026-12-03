@@ -118,3 +118,195 @@ export async function crawlPostArchive(sites: string[], options: CrawlOptions): 
   }
   options.log(`archive ${posts.length} posts -> ${archivePosts.length} content groups -> ${output}`)
 }
+
+export interface ArchiveSource {
+  site: string
+  id: number
+}
+
+const SOURCE_SITE = /^[a-z0-9.-]+$/
+
+function assertInside(root: string, candidate: string): string {
+  const resolvedRoot = path.resolve(root)
+  const resolved = path.resolve(candidate)
+  const relative = path.relative(resolvedRoot, resolved)
+  if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
+    throw new Error('Refusing to touch a path outside the archive')
+  return resolved
+}
+
+function samePath(left: string, right: string): boolean {
+  return path.normalize(left) === path.normalize(right)
+}
+
+async function writeAtomic(file: string, content: string): Promise<void> {
+  const temporary = `${file}.${process.pid}.${Date.now()}.part`
+  await fs.writeFile(temporary, content)
+  try {
+    await fs.rename(temporary, file)
+  }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code !== 'EPERM' && code !== 'EEXIST') {
+      await fs.rm(temporary, { force: true })
+      throw error
+    }
+    await fs.rm(file, { force: true })
+    await fs.rename(temporary, file)
+  }
+}
+
+function sourceKey(source: ArchiveSource): string {
+  return `${source.site}#${source.id}`
+}
+
+function parseSources(sources: ArchiveSource[]): Map<string, ArchiveSource> {
+  const unique = new Map<string, ArchiveSource>()
+  for (const source of sources) {
+    if (!source || typeof source.site !== 'string' || !SOURCE_SITE.test(source.site) || !Number.isInteger(source.id) || source.id < 0)
+      throw new Error('Invalid archive source')
+    unique.set(sourceKey(source), { site: source.site, id: source.id })
+  }
+  return unique
+}
+
+async function detailMediaPaths(outDir: string, source: ArchiveSource): Promise<string[]> {
+  const detail = path.join(outDir, source.site, 'api', 'posts', `post_${source.id}.json`)
+  let text: string
+  try {
+    text = await fs.readFile(detail, 'utf8')
+  }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+      return []
+    throw error
+  }
+  const parsed = JSON.parse(text) as { result?: { media?: unknown } }
+  const media = parsed.result?.media
+  if (!Array.isArray(media))
+    return []
+  const paths: string[] = []
+  for (const value of media) {
+    if (typeof value !== 'string' || !value.startsWith('/api/'))
+      continue
+    paths.push(path.join(source.site, 'media', value.replace(/^\/+/, '')))
+  }
+  return paths
+}
+
+async function pruneManifest(outDir: string, site: string, removedIds: Set<number>): Promise<void> {
+  const manifest = path.join(outDir, site, 'media-manifest.jsonl')
+  let text: string
+  try {
+    text = await fs.readFile(manifest, 'utf8')
+  }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+      return
+    throw error
+  }
+  const kept = text.split(/\r?\n/).filter((line) => {
+    if (!line)
+      return false
+    const row = JSON.parse(line) as { sourceId?: unknown }
+    return !removedIds.has(Number(row.sourceId))
+  })
+  await writeAtomic(manifest, kept.length ? `${kept.join('\n')}\n` : '')
+}
+
+export async function deleteArchivePosts(outDir: string, sources: ArchiveSource[]): Promise<ArchiveSource[]> {
+  const requested = parseSources(sources)
+  if (requested.size === 0)
+    return []
+  const root = path.resolve(outDir)
+  const mergedPath = path.join(root, 'posts-merged.jsonl')
+  const mergedText = await fs.readFile(mergedPath, 'utf8')
+  const keptLines: string[] = []
+  const keptPosts: PostImageRecord[] = []
+  const removedPosts: PostImageRecord[] = []
+  for (const line of mergedText.split(/\r?\n/)) {
+    if (!line)
+      continue
+    const post = JSON.parse(line) as PostImageRecord
+    if (requested.has(sourceKey(post)))
+      removedPosts.push(post)
+    else {
+      keptLines.push(line)
+      keptPosts.push(post)
+    }
+  }
+
+  const keptImages = new Set<string>()
+  for (const post of keptPosts) {
+    for (const image of post.images ?? []) {
+      if (image?.path)
+        keptImages.add(path.normalize(image.path))
+    }
+  }
+  const imagePaths = new Set<string>()
+  for (const post of removedPosts) {
+    for (const image of post.images ?? []) {
+      if (image?.path)
+        imagePaths.add(image.path)
+    }
+  }
+  for (const source of requested.values()) {
+    for (const mediaPath of await detailMediaPaths(root, source))
+      imagePaths.add(mediaPath)
+  }
+  const filesToDelete: string[] = []
+  for (const imagePath of imagePaths) {
+    if ([...keptImages].some(kept => samePath(kept, imagePath)))
+      continue
+    filesToDelete.push(assertInside(root, path.resolve(root, imagePath)))
+  }
+
+  const present: ArchiveSource[] = []
+  for (const source of requested.values()) {
+    const inMerged = removedPosts.some(post => post.site === source.site && post.id === source.id)
+    const detail = path.join(root, source.site, 'api', 'posts', `post_${source.id}.json`)
+    let hasDetail = false
+    try {
+      await fs.access(assertInside(root, detail))
+      hasDetail = true
+    }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+        throw error
+    }
+    if (inMerged || hasDetail)
+      present.push(source)
+  }
+  if (present.length === 0)
+    return []
+
+  keptPosts.sort(comparePostImages)
+  const template = await fs.readFile(new URL('./archive-template.html', import.meta.url), 'utf8')
+  if (!template.includes(POST_DATA_SLOT))
+    throw new Error('Archive template is missing the post data slot')
+  const archivePosts = await buildArchivePosts(keptPosts, root)
+  const html = template.replace(POST_DATA_SLOT, () => JSON.stringify(archivePosts).replaceAll('<', '\\u003c'))
+  const previousMerged = mergedText
+  const htmlPath = path.join(root, 'index.html')
+  try {
+    await writeAtomic(mergedPath, keptLines.length ? `${keptLines.join('\n')}\n` : '')
+    await writeAtomic(htmlPath, html)
+  }
+  catch (error) {
+    await writeAtomic(mergedPath, previousMerged).catch(() => {})
+    throw error
+  }
+
+  const removedBySite = new Map<string, Set<number>>()
+  for (const source of present) {
+    const ids = removedBySite.get(source.site) ?? new Set<number>()
+    ids.add(source.id)
+    removedBySite.set(source.site, ids)
+    await fs.rm(assertInside(root, path.join(root, source.site, 'api', 'posts', `post_${source.id}.json`)), { force: true })
+  }
+  for (const file of filesToDelete)
+    await fs.rm(file, { force: true })
+  for (const [site, ids] of removedBySite)
+    await pruneManifest(root, site, ids)
+  return present
+}

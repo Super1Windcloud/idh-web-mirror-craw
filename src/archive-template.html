@@ -95,9 +95,7 @@
   .gallery { margin-top: 12px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
   .gallery img { aspect-ratio: 1; object-fit: cover; display: block; width: 100%; border-radius: 6px; background: var(--accent-soft); }
   .empty { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--muted); padding: 16px; }
-  .pages { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; margin-top: 20px; }
-  .pages button { padding: 8px 13px; }
-  #page { color: var(--muted); min-width: 92px; text-align: center; white-space: nowrap; }
+  #more { height: 1px; }
   @media (max-width: 860px) {
     .posts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
@@ -126,18 +124,14 @@
   </div>
   <p class="status" id="status" role="status"></p>
   <div class="bulk">
-    <label class="choice" for="page-all"><input type="checkbox" id="page-all">全选本页</label>
+    <label class="choice" for="page-all"><input type="checkbox" id="page-all">全选已显示</label>
     <button type="button" id="select-filtered">全选筛选结果</button>
     <button type="button" id="clear-selected">取消选择</button>
     <button type="button" id="delete-selected" class="danger" disabled>删除所选</button>
   </div>
   <p class="empty" id="empty" hidden>没有符合条件的帖子。</p>
   <section class="posts" id="posts" aria-label="帖子"></section>
-  <nav class="pages" id="pages" aria-label="分页">
-    <button type="button" id="previous">上一页</button>
-    <span id="page"></span>
-    <button type="button" id="next">下一页</button>
-  </nav>
+  <div id="more" aria-hidden="true"></div>
 </main>
 <script type="application/json" id="post-data"><!-- ARCHIVE_POSTS --></script>
 <script>
@@ -145,26 +139,22 @@
 
   const archivePosts = JSON.parse(document.querySelector('#post-data').textContent)
   const pack = number => number.toLocaleString('zh-CN')
-  const pageSize = 12
-  const storageKey = 'idh-archive-deleted-v1'
+  const batchSize = 24
   const search = document.querySelector('#search')
   const site = document.querySelector('#site')
   const status = document.querySelector('#status')
   const gallery = document.querySelector('#posts')
   const empty = document.querySelector('#empty')
-  const pages = document.querySelector('#pages')
-  const previous = document.querySelector('#previous')
-  const next = document.querySelector('#next')
-  const page = document.querySelector('#page')
+  const more = document.querySelector('#more')
   const pageAll = document.querySelector('#page-all')
   const selectFiltered = document.querySelector('#select-filtered')
   const clearSelected = document.querySelector('#clear-selected')
   const deleteSelected = document.querySelector('#delete-selected')
-  const deleted = loadDeleted()
-  let persistFailed = false
+  let deleting = false
   let searchable = []
   let shown = []
-  let currentPage = 1
+  let rendered = 0
+  let filling = false
   const selected = new Set()
 
   function sourceKey(source) {
@@ -175,31 +165,6 @@
     return post.sources.map(sourceKey).join('|')
   }
 
-  function isDeleted(post) {
-    return post.sources.length > 0 && post.sources.every(source => deleted.has(sourceKey(source)))
-  }
-
-  function loadDeleted() {
-    try {
-      const parsed = JSON.parse(localStorage.getItem(storageKey) || '[]')
-      if (Array.isArray(parsed))
-        return new Set(parsed.filter(item => typeof item === 'string'))
-    }
-    catch {
-      // keep deletions for this page view when storage is unavailable
-    }
-    return new Set()
-  }
-
-  function saveDeleted() {
-    try {
-      localStorage.setItem(storageKey, JSON.stringify([...deleted]))
-    }
-    catch {
-      persistFailed = true
-    }
-  }
-
   function remember(post) {
     return {
       post,
@@ -207,7 +172,7 @@
     }
   }
 
-  searchable = archivePosts.filter(post => !isDeleted(post)).map(remember)
+  searchable = archivePosts.map(remember)
 
   for (const domain of [...new Set(searchable.flatMap(({ post }) => post.sources.map(source => source.site)))].sort()) {
     const option = document.createElement('option')
@@ -237,9 +202,8 @@
     return link
   }
 
-  function currentPagePosts() {
-    const start = (currentPage - 1) * pageSize
-    return shown.slice(start, start + pageSize)
+  function renderedPosts() {
+    return shown.slice(0, rendered)
   }
 
   function selectedInView() {
@@ -248,15 +212,36 @@
 
   function updateBulk() {
     const count = selectedInView().length
-    const pagePosts = currentPagePosts()
-    const pageCount = pagePosts.filter(post => selected.has(postKey(post))).length
-    pageAll.checked = pagePosts.length > 0 && pageCount === pagePosts.length
-    pageAll.indeterminate = pageCount > 0 && pageCount < pagePosts.length
-    pageAll.disabled = pagePosts.length === 0
+    const visible = renderedPosts()
+    const visibleCount = visible.filter(post => selected.has(postKey(post))).length
+    pageAll.checked = visible.length > 0 && visibleCount === visible.length
+    pageAll.indeterminate = visibleCount > 0 && visibleCount < visible.length
+    pageAll.disabled = visible.length === 0
     deleteSelected.disabled = count === 0
     deleteSelected.textContent = count ? '删除所选（' + pack(count) + '）' : '删除所选'
     clearSelected.disabled = count === 0
     selectFiltered.disabled = shown.length === 0 || count === shown.length
+  }
+
+  function updateStatus() {
+    const loaded = shown.length === 0 || rendered >= shown.length ? '已全部显示' : '已显示 ' + pack(rendered) + ' 篇'
+    status.textContent = '筛选 ' + pack(shown.length) + ' 篇'
+      + (shown.length === searchable.length ? '' : '，共 ' + pack(searchable.length) + ' 篇')
+      + '，' + loaded
+    empty.hidden = shown.length !== 0
+    more.hidden = rendered >= shown.length
+    updateBulk()
+  }
+
+  function syncSelection() {
+    for (const article of gallery.querySelectorAll('article')) {
+      const checked = selected.has(article.dataset.key)
+      article.dataset.selected = String(checked)
+      const pick = article.querySelector('.pick')
+      if (pick)
+        pick.checked = checked
+    }
+    updateStatus()
   }
 
   function postCard(post) {
@@ -314,77 +299,121 @@
     return article
   }
 
-  function deletePosts(list) {
-    if (!list.length) return
-    const message = list.length === 1 ? '删除这篇帖子？' : '删除选中的 ' + pack(list.length) + ' 篇帖子？'
+  async function deletePosts(list) {
+    if (!list.length || deleting) return
+    const message = list.length === 1 ? '删除这篇帖子及其数据源？' : '删除选中的 ' + pack(list.length) + ' 篇帖子及其数据源？'
     if (!window.confirm(message)) return
-    const drop = new Set(list.map(postKey))
+    const sources = []
+    const seen = new Set()
     for (const post of list) {
-      for (const source of post.sources) deleted.add(sourceKey(source))
-      selected.delete(postKey(post))
+      for (const source of post.sources) {
+        const key = sourceKey(source)
+        if (seen.has(key)) continue
+        seen.add(key)
+        sources.push({ site: source.site, id: source.id })
+      }
     }
-    saveDeleted()
-    searchable = searchable.filter(item => !drop.has(postKey(item.post)))
-    refreshShown(false)
+    deleting = true
+    try {
+      const response = await fetch('/archive/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sources }),
+      })
+      if (!response.ok)
+        throw new Error('delete failed')
+      const drop = new Set(list.map(postKey))
+      for (let index = archivePosts.length - 1; index >= 0; index--) {
+        if (drop.has(postKey(archivePosts[index])))
+          archivePosts.splice(index, 1)
+      }
+      searchable = searchable.filter(item => !drop.has(postKey(item.post)))
+      for (const post of list)
+        selected.delete(postKey(post))
+      refreshShown(false)
+    }
+    catch {
+      window.alert('数据源没有删除，帖子仍保留。请先运行 npm run archive:serve，再用它打开的页面删除。')
+    }
+    finally {
+      deleting = false
+    }
   }
 
-  function render() {
-    const total = Math.max(1, Math.ceil(shown.length / pageSize))
-    if (currentPage > total) currentPage = total
-    const cards = currentPagePosts().map(postCard)
-    gallery.replaceChildren(...cards)
-    const removed = archivePosts.length - searchable.length
-    status.textContent = '显示 ' + pack(shown.length) + ' 篇，共 ' + pack(searchable.length) + ' 篇'
-      + (removed ? '，已删除 ' + pack(removed) + ' 篇' : '')
-      + (persistFailed ? '。本次删除只在当前页面有效' : '')
-    empty.hidden = shown.length !== 0
-    pages.hidden = total < 2
-    previous.disabled = currentPage === 1
-    next.disabled = currentPage >= total
-    page.textContent = '第 ' + pack(currentPage) + ' / ' + pack(total) + ' 页'
-    updateBulk()
+  function fill() {
+    if (filling)
+      return
+    filling = true
+    try {
+      while (rendered < shown.length && more.getBoundingClientRect().top < window.innerHeight + 800) {
+        const next = shown.slice(rendered, rendered + batchSize)
+        if (!next.length)
+          break
+        const fragment = document.createDocumentFragment()
+        for (const post of next)
+          fragment.append(postCard(post))
+        gallery.append(fragment)
+        rendered += next.length
+      }
+    }
+    finally {
+      filling = false
+      updateStatus()
+    }
   }
 
-  function refreshShown(resetPage) {
+  function refreshShown(resetSelection) {
     const needle = search.value.trim().toLocaleLowerCase()
     shown = searchable.filter(({post, text}) => (!site.value || post.sources.some(source => source.site === site.value)) && (!needle || text.includes(needle))).map(({post}) => post)
-    if (resetPage) {
+    if (resetSelection) {
       selected.clear()
-      currentPage = 1
+      rendered = 0
+      gallery.replaceChildren()
+      more.hidden = false
+      window.scrollTo(0, 0)
+      fill()
+      return
     }
-    render()
+    const keep = new Set(shown.map(postKey))
+    for (const article of [...gallery.querySelectorAll('article')]) {
+      if (!keep.has(article.dataset.key))
+        article.remove()
+    }
+    const present = new Set([...gallery.querySelectorAll('article')].map(article => article.dataset.key))
+    let prefix = 0
+    while (prefix < shown.length && present.has(postKey(shown[prefix])))
+      prefix++
+    rendered = prefix
+    more.hidden = false
+    fill()
   }
 
   function filter() {
     refreshShown(true)
   }
 
-  function changePage(offset) {
-    currentPage += offset
-    render()
-    document.querySelector('#main').scrollIntoView({ block: 'start' })
-  }
-
   search.addEventListener('input', filter)
   site.addEventListener('change', filter)
-  previous.addEventListener('click', () => changePage(-1))
-  next.addEventListener('click', () => changePage(1))
   pageAll.addEventListener('change', () => {
-    for (const post of currentPagePosts()) {
+    for (const post of renderedPosts()) {
       if (pageAll.checked) selected.add(postKey(post))
       else selected.delete(postKey(post))
     }
-    render()
+    syncSelection()
   })
   selectFiltered.addEventListener('click', () => {
     for (const post of shown) selected.add(postKey(post))
-    render()
+    syncSelection()
   })
   clearSelected.addEventListener('click', () => {
     selected.clear()
-    render()
+    syncSelection()
   })
   deleteSelected.addEventListener('click', () => deletePosts(selectedInView()))
+  new IntersectionObserver((entries) => {
+    if (entries.some(entry => entry.isIntersecting))
+      fill()
+  }, { rootMargin: '800px' }).observe(more)
   refreshShown(true)
 </script>
 </html>

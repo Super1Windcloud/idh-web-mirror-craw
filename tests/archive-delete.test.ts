@@ -1,0 +1,80 @@
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { expect, test } from 'vitest'
+import { deleteArchivePosts } from '../src/archive.ts'
+
+async function fixture(): Promise<string> {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-delete-'))
+  const shared = path.join('idh166.com', 'media', 'shared.jpg')
+  const only = path.join('idh166.com', 'media', 'only.jpg')
+  await fs.mkdir(path.dirname(path.join(root, shared)), { recursive: true })
+  await fs.mkdir(path.join(root, 'idh166.com', 'api', 'posts'), { recursive: true })
+  await fs.writeFile(path.join(root, shared), 'shared')
+  await fs.writeFile(path.join(root, only), 'only')
+  await fs.writeFile(path.join(root, 'idh166.com', 'api', 'posts', 'post_1.json'), JSON.stringify({
+    code: 0,
+    result: { id: 1, media: ['/api/resource/image/only.jpg'] },
+  }))
+  await fs.writeFile(path.join(root, 'idh166.com', 'api', 'posts', 'post_2.json'), JSON.stringify({
+    code: 0,
+    result: { id: 2, media: ['/api/resource/image/shared.jpg'] },
+  }))
+  const posts = [
+    { site: 'idh166.com', id: 1, createTime: '2026-12-02 10:00:00', title: 'one', content: 'unique body', images: [{ url: 'https://idh166.com/only.jpg', path: only }] },
+    { site: 'idh166.com', id: 2, createTime: '2026-12-02 11:00:00', title: 'two', content: 'kept body', images: [{ url: 'https://idh166.com/shared.jpg', path: shared }] },
+  ]
+  await fs.writeFile(root + path.sep + 'posts-merged.jsonl', posts.map(post => JSON.stringify(post)).join('\n') + '\n')
+  await fs.writeFile(path.join(root, 'idh166.com', 'media-manifest.jsonl'), [
+    JSON.stringify({ url: 'https://idh166.com/only.jpg', path: 'media/only.jpg', sourceId: 1 }),
+    JSON.stringify({ url: 'https://idh166.com/shared.jpg', path: 'media/shared.jpg', sourceId: 2 }),
+  ].join('\n') + '\n')
+  await fs.writeFile(path.join(root, 'index.html'), '<html></html>')
+  return root
+}
+
+test('deleteArchivePosts removes the source record, detail, private image, and page entry', async () => {
+  const root = await fixture()
+  try {
+    const removed = await deleteArchivePosts(root, [{ site: 'idh166.com', id: 1 }])
+    expect(removed).toEqual([{ site: 'idh166.com', id: 1 }])
+    const merged = await fs.readFile(path.join(root, 'posts-merged.jsonl'), 'utf8')
+    expect(merged).not.toContain('"id":1')
+    expect(merged).toContain('"id":2')
+    await expect(fs.access(path.join(root, 'idh166.com', 'api', 'posts', 'post_1.json'))).rejects.toThrow()
+    await expect(fs.access(path.join(root, 'idh166.com', 'media', 'only.jpg'))).rejects.toThrow()
+    expect(await fs.readFile(path.join(root, 'idh166.com', 'media', 'shared.jpg'), 'utf8')).toBe('shared')
+    const manifest = await fs.readFile(path.join(root, 'idh166.com', 'media-manifest.jsonl'), 'utf8')
+    expect(manifest).not.toContain('"sourceId":1')
+    expect(manifest).toContain('"sourceId":2')
+    const html = await fs.readFile(path.join(root, 'index.html'), 'utf8')
+    expect(html).not.toContain('"id":1')
+    expect(html).toContain('"id":2')
+  }
+  finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('deleteArchivePosts rejects a path outside the archive before changing files', async () => {
+  const root = await fixture()
+  const outside = path.join(root, '..', 'outside.jpg')
+  const mergedPath = path.join(root, 'posts-merged.jsonl')
+  const before = await fs.readFile(mergedPath, 'utf8')
+  await fs.appendFile(mergedPath, JSON.stringify({
+    site: 'idh166.com',
+    id: 9,
+    createTime: '2026-12-02 12:00:00',
+    title: 'bad',
+    content: 'bad body',
+    images: [{ url: 'https://idh166.com/out.jpg', path: outside }],
+  }) + '\n')
+  try {
+    await expect(deleteArchivePosts(root, [{ site: 'idh166.com', id: 9 }])).rejects.toThrow(/outside/)
+    expect(await fs.readFile(path.join(root, 'idh166.com', 'api', 'posts', 'post_2.json'), 'utf8')).toContain('"id":2')
+    expect(await fs.readFile(mergedPath, 'utf8')).toContain(before.trim().split('\n')[1])
+  }
+  finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})

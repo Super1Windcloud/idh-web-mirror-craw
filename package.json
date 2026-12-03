@@ -28,6 +28,7 @@
     "crawl": "node src/cli.ts",
     "crawl:posts": "node src/cli.ts --posts-only --refresh",
     "archive": "node src/cli.ts --archive --refresh",
+    "archive:serve": "node src/archive-server.ts",
     "crawl:firecrawl": "node --env-file-if-exists=.env src/cli.ts --firecrawl",
     "stats": "node src/summarize.ts",
     "typecheck": "tsc --noEmit",
