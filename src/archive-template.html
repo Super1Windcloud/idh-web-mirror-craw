@@ -186,20 +186,19 @@
     if (post.content) body.append(element('p', post.content, 'body-copy'))
     if (post.content || images.length > 1) {
       const label = !post.content ? '展开图片' : images.length > 1 ? '展开正文和图片' : '展开正文'
-      const toggle = element('button', label, 'expand')
+      const toggle = element('button', '收起', 'expand')
       const photos = element('div', '', 'gallery')
-      photos.hidden = true
+      article.dataset.expanded = 'true'
       toggle.type = 'button'
-      toggle.setAttribute('aria-expanded', 'false')
+      toggle.setAttribute('aria-expanded', 'true')
+      for (const [index, image] of images.slice(1).entries())
+        photos.append(imageLink(image, '', index + 2))
+      photos.hidden = images.length < 2
       toggle.addEventListener('click', () => {
         const expanded = article.dataset.expanded !== 'true'
         article.dataset.expanded = String(expanded)
         toggle.setAttribute('aria-expanded', String(expanded))
         toggle.textContent = expanded ? '收起' : label
-        if (!photos.childElementCount && expanded) {
-          for (const [index, image] of images.slice(1).entries())
-            photos.append(imageLink(image, '', index + 2))
-        }
         photos.hidden = !expanded || images.length < 2
       })
       body.append(toggle, photos)
