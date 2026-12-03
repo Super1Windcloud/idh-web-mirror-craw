@@ -3,6 +3,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
 import { comparePostImages, type CrawlOptions, type PostImageRecord, SiteCrawler, writeMergedPostImages } from './crawler.ts'
+import { recordDeletedPosts } from './deleted-posts.ts'
 import { hasSiteLogin, loginSites } from './login.ts'
 import { SiteAuthError } from './native-crawler.ts'
 
@@ -296,6 +297,7 @@ export async function deleteArchivePosts(outDir: string, sources: ArchiveSource[
     await writeAtomic(mergedPath, previousMerged).catch(() => {})
     throw error
   }
+  await recordDeletedPosts(root, present)
 
   const removedBySite = new Map<string, Set<number>>()
   for (const source of present) {

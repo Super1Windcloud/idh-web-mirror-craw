@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { expect, test } from 'vitest'
 import { deleteArchivePosts } from '../src/archive.ts'
+import { readDeletedPostKeys, recordDeletedPosts } from '../src/deleted-posts.ts'
 
 async function fixture(): Promise<string> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-delete-'))
@@ -50,6 +51,13 @@ test('deleteArchivePosts removes the source record, detail, private image, and p
     const html = await fs.readFile(path.join(root, 'index.html'), 'utf8')
     expect(html).not.toContain('"id":1')
     expect(html).toContain('"id":2')
+    const deleted = await fs.readFile(path.join(root, 'deleted-posts.jsonl'), 'utf8')
+    expect(deleted).toContain('"site":"idh166.com"')
+    expect(deleted).toContain('"id":1')
+    expect(deleted).not.toContain('"id":2')
+    await deleteArchivePosts(root, [{ site: 'idh166.com', id: 1 }])
+    const again = await fs.readFile(path.join(root, 'deleted-posts.jsonl'), 'utf8')
+    expect(again.trim().split(/\r?\n/)).toHaveLength(1)
   }
   finally {
     await fs.rm(root, { recursive: true, force: true })
@@ -73,6 +81,22 @@ test('deleteArchivePosts rejects a path outside the archive before changing file
     await expect(deleteArchivePosts(root, [{ site: 'idh166.com', id: 9 }])).rejects.toThrow(/outside/)
     expect(await fs.readFile(path.join(root, 'idh166.com', 'api', 'posts', 'post_2.json'), 'utf8')).toContain('"id":2')
     expect(await fs.readFile(mergedPath, 'utf8')).toContain(before.trim().split('\n')[1])
+    await expect(fs.access(path.join(root, 'deleted-posts.jsonl'))).rejects.toThrow()
+  }
+  finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('crawl reads deleted posts from the authenticated archive directory', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'deleted-posts-'))
+  try {
+    await recordDeletedPosts(path.join(root, 'authenticated'), [{ site: 'Yq141.com', id: 9 }])
+    await recordDeletedPosts(path.join(root, 'authenticated'), [{ site: 'yq141.com', id: 9 }])
+    const keys = await readDeletedPostKeys(root)
+    expect(keys).toEqual(new Set(['yq141.com#9']))
+    const lines = (await fs.readFile(path.join(root, 'authenticated', 'deleted-posts.jsonl'), 'utf8')).trim().split(/\r?\n/)
+    expect(lines).toHaveLength(1)
   }
   finally {
     await fs.rm(root, { recursive: true, force: true })

@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { deletedPostKey, readDeletedPostKeys } from './deleted-posts.ts'
 import { FirecrawlAccountError, FirecrawlCrawler } from './firecrawl-crawler.ts'
 import { NativeCrawler, type RequestOptions, SiteAuthError } from './native-crawler.ts'
 
@@ -199,6 +200,7 @@ export class SiteCrawler {
 
   private readonly postIds = new Set<number>()
   private readonly postIdsDone = new Set<number>()
+  private readonly deletedIds = new Set<number>()
   private readonly commentIdsDone = new Set<string>()
   private readonly users = new Map<number, Record<string, unknown>>()
   private readonly mediaTasks: MediaItem[] = []
@@ -239,6 +241,7 @@ export class SiteCrawler {
     const startedAt = new Date().toISOString()
     this.log(`[${this.host}] start -> ${this.baseDir}`)
     await fs.mkdir(this.apiDir, { recursive: true })
+    await this.loadDeletedIds()
     await this.loadState()
 
     await this.fetchStaticInfo()
@@ -246,10 +249,11 @@ export class SiteCrawler {
     await this.enumeratePostIds()
     await this.crawlVideoList()
 
-    let ids = [...this.postIds]
+    let ids = [...this.postIds].filter(id => !this.deletedIds.has(id))
+    const skippedDeleted = this.postIds.size - ids.length
     if (this.opts.maxPosts > 0)
       ids = ids.slice(0, this.opts.maxPosts)
-    this.log(`[${this.host}] posts to fetch: ${ids.length} (already done: ${this.postIdsDone.size})`)
+    this.log(`[${this.host}] posts to fetch: ${ids.length} (already done: ${this.postIdsDone.size}, deleted: ${skippedDeleted})`)
 
     await this.mapLimit(ids, this.opts.concurrency, async (id) => {
       await this.crawlPost(id)
@@ -292,6 +296,7 @@ export class SiteCrawler {
   async runPostImages(): Promise<PostImageRecord[]> {
     this.log(`[${this.host}] discovering public posts`)
     await fs.mkdir(this.apiDir, { recursive: true })
+    await this.loadDeletedIds()
     await this.fetchStaticInfo(true)
     await this.fetchTopics(false)
     await this.enumeratePostIds()
@@ -314,6 +319,10 @@ export class SiteCrawler {
       if (match)
         candidates.add(Number(match[1]))
     }
+    const skipped = [...candidates].filter(id => this.deletedIds.has(id))
+    for (const id of skipped)
+      candidates.delete(id)
+    const skippedDeleted = skipped.length
     const ids = [...candidates]
     const limit = this.opts.maxPosts > 0 ? this.opts.maxPosts : ids.length
     const posts: PostImageRecord[] = []
@@ -374,7 +383,7 @@ export class SiteCrawler {
           image.path = null
       }
     }
-    this.log(`[${this.host}] posts=${posts.length}/${ids.length} listed=${this.postIds.size} post-errors=${this.stats.postsFailed} `
+    this.log(`[${this.host}] posts=${posts.length}/${ids.length} listed=${this.postIds.size} deleted=${skippedDeleted} post-errors=${this.stats.postsFailed} `
       + `images=${local.size}/${this.mediaTasks.length} downloaded=${this.stats.mediaDownloaded} failures=${this.failures.length}`)
     return posts
   }
@@ -382,12 +391,17 @@ export class SiteCrawler {
   private async loadState(): Promise<void> {
     const posts = await readJsonl<PostRecord>(path.join(this.baseDir, 'posts.jsonl'))
     for (const post of posts) {
+      if (typeof post.id === 'number' && this.deletedIds.has(post.id))
+        continue
       if (typeof post.id === 'number')
         this.postIdsDone.add(post.id)
       this.enqueuePostMedia(post)
     }
     const comments = await readJsonl<CommentRecord>(path.join(this.baseDir, 'comments.jsonl'))
     for (const comment of comments) {
+      const postId = Number(comment.postId)
+      if (Number.isInteger(postId) && this.deletedIds.has(postId))
+        continue
       this.commentIdsDone.add(String(comment.id))
       this.enqueueCommentMedia(comment)
     }
@@ -584,8 +598,20 @@ export class SiteCrawler {
     }
   }
 
+  private async loadDeletedIds(): Promise<void> {
+    const keys = await readDeletedPostKeys(this.opts.outDir)
+    const prefix = `${this.host.toLowerCase()}#`
+    for (const key of keys) {
+      if (!key.startsWith(prefix))
+        continue
+      const id = Number(key.slice(prefix.length))
+      if (Number.isInteger(id) && deletedPostKey(this.host, id) === key)
+        this.deletedIds.add(id)
+    }
+  }
+
   private async crawlPost(id: number): Promise<void> {
-    if (this.postIdsDone.has(id))
+    if (this.deletedIds.has(id) || this.postIdsDone.has(id))
       return
     const file = path.join(this.apiDir, 'posts', `post_${id}.json`)
     let res: ApiResponse<PostRecord>
