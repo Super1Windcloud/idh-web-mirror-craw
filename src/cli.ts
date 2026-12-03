@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import process from 'node:process'
-import { crawlPostArchive } from './archive.ts'
+import { crawlPostArchive, publishIncrementalArchive } from './archive.ts'
 import { crawlSites, DEFAULT_OPTIONS, type CrawlOptions, mergePostImages } from './crawler.ts'
 import { configuredSiteTokens } from './login.ts'
 
@@ -134,7 +134,7 @@ Options:
   --max-comment-pages <n>   comment pages per post (default: 200)
   --max-list-pages <n>      list pages per feed (default: 4000)
   --refresh                 ignore API caches (list caches only in posts and archive modes)
-  --incremental             add missing posts under the output directory without overwriting or deleting files
+  --incremental             add missing posts, then update posts-merged.jsonl and index.html without overwriting source files
   --posts-only              merge public posts and their images, skip comments
   --archive                 crawl public post images and build a deduplicated offline HTML page
   --no-media                skip media downloads
@@ -180,6 +180,8 @@ async function main(): Promise<void> {
     return
   }
   const reports = await crawlSites(args.sites, options)
+  if (args.incremental)
+    await publishIncrementalArchive(args.sites, options)
 
   console.log('\n=== summary ===')
   for (const report of reports) {

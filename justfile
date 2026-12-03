@@ -29,7 +29,7 @@ login *sites:
 crawl *args:
     npm run crawl -- {{args}}
 
-# 只补 data 中没有的帖子；不覆盖、不删除已有文件，并跳过 deleted-posts.jsonl
+# 只补 data 中没有的帖子，并更新归档 index.html；不覆盖、不删除已有文件
 crawl-incremental *args:
     npm run crawl:incremental -- {{args}}
 

@@ -1,4 +1,5 @@
 import type { Dirent } from 'node:fs'
+import { existsSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
@@ -85,6 +86,21 @@ async function walk(dir: string, host: string, ids: Set<number>, depth: number):
     if (depth < 3)
       await walk(path.join(dir, entry.name), host, ids, depth + 1)
   }
+}
+
+export function archiveRootFor(outDir: string): string {
+  const root = path.resolve(outDir)
+  const nested = path.join(root, 'authenticated')
+  if (existsSync(path.join(nested, 'index.html')) || existsSync(path.join(nested, 'posts-merged.jsonl')))
+    return nested
+  return root
+}
+
+export function incrementalSiteDir(outDir: string, host: string, incremental: boolean): string {
+  const root = path.resolve(outDir)
+  if (!incremental)
+    return path.join(root, host)
+  return path.join(archiveRootFor(root), host)
 }
 
 export async function findLocalPostIds(root: string, host: string): Promise<Set<number>> {

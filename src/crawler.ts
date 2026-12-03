@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { deletedPostKey, readDeletedPostKeys } from './deleted-posts.ts'
-import { findLocalPostIds, writeIfAbsent } from './incremental.ts'
+import { findLocalPostIds, incrementalSiteDir, writeIfAbsent } from './incremental.ts'
 import { FirecrawlAccountError, FirecrawlCrawler } from './firecrawl-crawler.ts'
 import { NativeCrawler, type RequestOptions, SiteAuthError } from './native-crawler.ts'
 
@@ -229,7 +229,7 @@ export class SiteCrawler {
     this.host = host
     this.opts = opts
     this.log = opts.log
-    this.baseDir = path.join(opts.outDir, host)
+    this.baseDir = incrementalSiteDir(opts.outDir, host, opts.incremental)
     this.apiDir = path.join(this.baseDir, 'api')
     this.mediaDir = path.join(this.baseDir, 'media')
     const origin = `https://${host}`

@@ -3,7 +3,8 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
 import { comparePostImages, type CrawlOptions, type PostImageRecord, SiteCrawler, writeMergedPostImages } from './crawler.ts'
-import { recordDeletedPosts } from './deleted-posts.ts'
+import { deletedPostKey, readDeletedPostKeys, recordDeletedPosts } from './deleted-posts.ts'
+import { archiveRootFor } from './incremental.ts'
 import { hasSiteLogin, loginSites } from './login.ts'
 import { SiteAuthError } from './native-crawler.ts'
 
@@ -94,32 +95,266 @@ async function buildArchivePosts(posts: PostImageRecord[], outDir: string): Prom
   return deduplicated
 }
 
-export async function crawlPostArchive(sites: string[], options: CrawlOptions): Promise<void> {
-  if (options.incremental)
-    throw new Error('incremental crawl cannot rewrite the archive')
+async function writeArchiveFiles(posts: PostImageRecord[], outDir: string, log: (message: string) => void): Promise<void> {
   const template = await fs.readFile(new URL('./archive-template.html', import.meta.url), 'utf8')
   if (!template.includes(POST_DATA_SLOT))
     throw new Error('Archive template is missing the post data slot')
-  const posts: PostImageRecord[] = []
-  for (const site of new Set(sites)) {
-    for (const post of await crawlSite(site, options))
-      posts.push(post)
-  }
-  posts.sort(comparePostImages)
-  const archivePosts = await buildArchivePosts(posts, options.outDir)
+  const sorted = [...posts].sort(comparePostImages)
+  const archivePosts = await buildArchivePosts(sorted, outDir)
   const data = JSON.stringify(archivePosts).replaceAll('<', '\\u003c')
   const html = template.replace(POST_DATA_SLOT, () => data)
-  const output = path.join(options.outDir, 'index.html')
+  const output = path.join(outDir, 'index.html')
   const temporary = `${output}.${process.pid}.part`
   try {
     await fs.writeFile(temporary, html)
-    await writeMergedPostImages(posts, options)
+    await writeMergedPostImages(sorted, { outDir, log } as CrawlOptions)
     await fs.rename(temporary, output)
   }
   finally {
     await fs.rm(temporary, { force: true })
   }
-  options.log(`archive ${posts.length} posts -> ${archivePosts.length} content groups -> ${output}`)
+  log(`archive ${sorted.length} posts -> ${archivePosts.length} content groups -> ${output}`)
+}
+
+export async function crawlPostArchive(sites: string[], options: CrawlOptions): Promise<void> {
+  if (options.incremental)
+    throw new Error('incremental crawl cannot rewrite the archive')
+  const posts: PostImageRecord[] = []
+  for (const site of new Set(sites)) {
+    for (const post of await crawlSite(site, options))
+      posts.push(post)
+  }
+  await writeArchiveFiles(posts, options.outDir, options.log)
+}
+
+interface StoredPost {
+  id?: number
+  title?: unknown
+  content?: unknown
+  createTime?: unknown
+  media?: unknown
+  status?: unknown
+  isPrivate?: unknown
+}
+
+function isPublicPost(post: StoredPost): boolean {
+  if (post.status != null && String(post.status) !== '0')
+    return false
+  if (post.isPrivate != null && String(post.isPrivate) !== '0')
+    return false
+  return true
+}
+
+function mediaLocation(archiveRoot: string, host: string, raw: string): { url: string; absolute: string; relative: string } | null {
+  let url: URL
+  try {
+    url = new URL(raw, `https://${host}/`)
+  }
+  catch {
+    return null
+  }
+  if (!/^https?:$/.test(url.protocol))
+    return null
+  const parts = url.pathname.replace(/^\/+/, '').split('/').filter(Boolean).map((segment) => {
+    if (segment === '.' || segment === '..')
+      return '_'
+    return segment.replace(/[^a-zA-Z0-9._-]/g, '_')
+  })
+  const absolute = path.join(archiveRoot, host, 'media', ...parts)
+  return {
+    url: url.toString(),
+    absolute,
+    relative: path.relative(archiveRoot, absolute).split(path.sep).join('/'),
+  }
+}
+
+async function fileExists(file: string): Promise<boolean> {
+  try {
+    const stat = await fs.stat(file)
+    return stat.isFile() && stat.size > 0
+  }
+  catch {
+    return false
+  }
+}
+
+async function copyIfAbsent(from: string, to: string): Promise<void> {
+  if (path.resolve(from) === path.resolve(to))
+    return
+  if (await fileExists(to) || !(await fileExists(from)))
+    return
+  await fs.mkdir(path.dirname(to), { recursive: true })
+  try {
+    await fs.copyFile(from, to, fs.constants.COPYFILE_EXCL)
+  }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST')
+      throw error
+  }
+}
+
+async function readStoredPost(file: string): Promise<StoredPost | null> {
+  let parsed: { result?: StoredPost } & StoredPost
+  try {
+    parsed = JSON.parse(await fs.readFile(file, 'utf8')) as { result?: StoredPost } & StoredPost
+  }
+  catch {
+    return null
+  }
+  const post = parsed.result && typeof parsed.result === 'object' ? parsed.result : parsed
+  return typeof post.id === 'number' ? post : null
+}
+
+function hostRoots(outDir: string, archiveRoot: string, host: string): string[] {
+  const roots = [path.join(archiveRoot, host)]
+  const outside = path.join(path.resolve(outDir), host)
+  if (path.resolve(outside) !== path.resolve(roots[0]))
+    roots.push(outside)
+  return roots
+}
+
+async function loadSitePosts(outDir: string, archiveRoot: string, host: string): Promise<Map<number, StoredPost>> {
+  const posts = new Map<number, StoredPost>()
+  for (const root of hostRoots(outDir, archiveRoot, host)) {
+    const detailDir = path.join(root, 'api', 'posts')
+    let names: string[] = []
+    try {
+      names = await fs.readdir(detailDir)
+    }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+        throw error
+    }
+    for (const name of names) {
+      const match = /^post_(\d+)\.json$/.exec(name)
+      if (!match)
+        continue
+      const id = Number(match[1])
+      if (posts.has(id))
+        continue
+      const post = await readStoredPost(path.join(detailDir, name))
+      if (post)
+        posts.set(id, post)
+    }
+    let text = ''
+    try {
+      text = await fs.readFile(path.join(root, 'posts.jsonl'), 'utf8')
+    }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+        throw error
+    }
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.trim())
+        continue
+      try {
+        const post = JSON.parse(line) as StoredPost
+        if (typeof post.id === 'number' && !posts.has(post.id))
+          posts.set(post.id, post)
+      }
+      catch {
+        // ignore a truncated trailing line
+      }
+    }
+  }
+  return posts
+}
+
+function normalizeMedia(value: unknown): string | null {
+  if (typeof value !== 'string')
+    return null
+  let result = value.trim()
+  if (result.startsWith('['))
+    result = result.slice(1)
+  if (result.endsWith(']'))
+    result = result.slice(0, -1)
+  result = result.trim().replace(/^"|"$/g, '').replace(/\\\//g, '/').trim()
+  return result && result !== '[' && result !== ']' ? result : null
+}
+
+async function postRecord(archiveRoot: string, outDir: string, host: string, post: StoredPost): Promise<PostImageRecord | null> {
+  if (typeof post.id !== 'number' || !isPublicPost(post))
+    return null
+  const images: PostImageRecord['images'] = []
+  const media = Array.isArray(post.media) ? post.media : []
+  for (const value of media) {
+    const raw = normalizeMedia(value)
+    if (!raw)
+      continue
+    const located = mediaLocation(archiveRoot, host, raw)
+    if (!located) {
+      images.push({ url: raw, path: null })
+      continue
+    }
+    const outside = path.join(path.resolve(outDir), host, 'media', path.relative(path.join(archiveRoot, host, 'media'), located.absolute))
+    await copyIfAbsent(outside, located.absolute)
+    images.push({ url: located.url, path: await fileExists(located.absolute) ? located.relative : null })
+  }
+  const title = typeof post.title === 'string' ? post.title : ''
+  const content = typeof post.content === 'string' ? post.content : ''
+  if (!title && !content && images.length === 0)
+    return null
+  return {
+    site: host,
+    id: post.id,
+    createTime: typeof post.createTime === 'string' ? post.createTime : '',
+    title,
+    content,
+    images,
+  }
+}
+
+export async function publishIncrementalArchive(sites: string[], options: CrawlOptions): Promise<void> {
+  const archiveRoot = archiveRootFor(options.outDir)
+  const deleted = await readDeletedPostKeys(options.outDir)
+  const mergedPath = path.join(archiveRoot, 'posts-merged.jsonl')
+  let mergedText = ''
+  try {
+    mergedText = await fs.readFile(mergedPath, 'utf8')
+  }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+      throw error
+  }
+  const existing: PostImageRecord[] = []
+  for (const line of mergedText.split(/\r?\n/)) {
+    if (!line.trim())
+      continue
+    try {
+      const post = JSON.parse(line) as PostImageRecord
+      if (typeof post.site === 'string' && typeof post.id === 'number')
+        existing.push(post)
+    }
+    catch {
+      // ignore a truncated trailing line
+    }
+  }
+  const kept = existing.filter(post => !deleted.has(deletedPostKey(post.site, post.id)))
+  const known = new Set(kept.map(post => deletedPostKey(post.site, post.id)))
+  const added: PostImageRecord[] = []
+  for (const site of new Set(sites.map(value => value.toLowerCase()))) {
+    const posts = await loadSitePosts(options.outDir, archiveRoot, site)
+    for (const post of posts.values()) {
+      if (typeof post.id !== 'number' || known.has(deletedPostKey(site, post.id)) || deleted.has(deletedPostKey(site, post.id)))
+        continue
+      const record = await postRecord(archiveRoot, options.outDir, site, post)
+      if (!record)
+        continue
+      for (const root of hostRoots(options.outDir, archiveRoot, site)) {
+        await copyIfAbsent(
+          path.join(root, 'api', 'posts', `post_${record.id}.json`),
+          path.join(archiveRoot, site, 'api', 'posts', `post_${record.id}.json`),
+        )
+      }
+      known.add(deletedPostKey(site, post.id))
+      added.push(record)
+    }
+  }
+  if (added.length === 0 && kept.length === existing.length) {
+    options.log(`archive unchanged -> ${path.join(archiveRoot, 'index.html')}`)
+    return
+  }
+  await writeArchiveFiles([...kept, ...added], archiveRoot, options.log)
 }
 
 export interface ArchiveSource {
