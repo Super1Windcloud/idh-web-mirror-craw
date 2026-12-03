@@ -1,0 +1,117 @@
+import type { Dirent } from 'node:fs'
+import fs from 'node:fs/promises'
+import path from 'node:path'
+
+const POST_FILE = /^post_(\d+)\.json$/
+
+function isMissing(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException).code === 'ENOENT'
+}
+
+async function addDetailIds(dir: string, ids: Set<number>): Promise<void> {
+  let names: string[]
+  try {
+    names = await fs.readdir(dir)
+  }
+  catch (error) {
+    if (isMissing(error))
+      return
+    throw error
+  }
+  for (const name of names) {
+    const match = POST_FILE.exec(name)
+    if (match)
+      ids.add(Number(match[1]))
+  }
+}
+
+async function addPostIds(file: string, host: string, ids: Set<number>, requireSite: boolean): Promise<void> {
+  let text: string
+  try {
+    text = await fs.readFile(file, 'utf8')
+  }
+  catch (error) {
+    if (isMissing(error))
+      return
+    throw error
+  }
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim())
+      continue
+    try {
+      const row = JSON.parse(line) as { site?: unknown; id?: unknown }
+      if (typeof row.id !== 'number' || !Number.isInteger(row.id) || row.id < 0)
+        continue
+      const site = typeof row.site === 'string' ? row.site.toLowerCase() : ''
+      if (requireSite && site !== host)
+        continue
+      if (!requireSite && site && site !== host)
+        continue
+      ids.add(row.id)
+    }
+    catch {
+      // ignore a truncated trailing line
+    }
+  }
+}
+
+async function walk(dir: string, host: string, ids: Set<number>, depth: number): Promise<void> {
+  if (depth > 4)
+    return
+  let entries: Dirent[]
+  try {
+    entries = await fs.readdir(dir, { withFileTypes: true })
+  }
+  catch (error) {
+    if (isMissing(error))
+      return
+    throw error
+  }
+  for (const entry of entries) {
+    if (entry.isFile() && (entry.name === 'posts-merged.jsonl' || entry.name === 'posts.jsonl')) {
+      await addPostIds(path.join(dir, entry.name), host, ids, true)
+      continue
+    }
+    if (!entry.isDirectory())
+      continue
+    if (entry.name.toLowerCase() === host) {
+      const base = path.join(dir, entry.name)
+      await addDetailIds(path.join(base, 'api', 'posts'), ids)
+      await addPostIds(path.join(base, 'posts.jsonl'), host, ids, false)
+      continue
+    }
+    if (entry.name === 'media' || entry.name === 'api' || entry.name === 'node_modules')
+      continue
+    if (depth < 3)
+      await walk(path.join(dir, entry.name), host, ids, depth + 1)
+  }
+}
+
+export async function findLocalPostIds(root: string, host: string): Promise<Set<number>> {
+  const ids = new Set<number>()
+  await walk(path.resolve(root), host.toLowerCase(), ids, 0)
+  return ids
+}
+
+export async function writeIfAbsent(filePath: string, contents: string): Promise<boolean> {
+  await fs.mkdir(path.dirname(filePath), { recursive: true })
+  let handle: fs.FileHandle
+  try {
+    handle = await fs.open(filePath, 'wx')
+  }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST')
+      return false
+    throw error
+  }
+  try {
+    await handle.writeFile(contents)
+  }
+  catch (error) {
+    await handle.close()
+    await fs.rm(filePath, { force: true })
+    throw error
+  }
+  await handle.close()
+  return true
+}

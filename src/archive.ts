@@ -95,6 +95,8 @@ async function buildArchivePosts(posts: PostImageRecord[], outDir: string): Prom
 }
 
 export async function crawlPostArchive(sites: string[], options: CrawlOptions): Promise<void> {
+  if (options.incremental)
+    throw new Error('incremental crawl cannot rewrite the archive')
   const template = await fs.readFile(new URL('./archive-template.html', import.meta.url), 'utf8')
   if (!template.includes(POST_DATA_SLOT))
     throw new Error('Archive template is missing the post data slot')

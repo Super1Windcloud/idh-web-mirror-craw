@@ -76,6 +76,14 @@ npm run crawl
 
 支持断点续爬：重复执行同一条命令即可补齐未完成的帖子、评论与媒体。
 
+### 增量抓取
+
+```bash
+npm run crawl:incremental
+```
+
+只补 `data` 目录里还没有的帖子。已有帖子以 `data/<host>/api/posts/post_<id>.json`、`data/authenticated/<host>/api/posts/`、`posts.jsonl` 和 `posts-merged.jsonl` 为准，这些帖子不再请求详情、评论或媒体。已有文件不覆盖、不删除。列表只在内存里用来发现新 ID，不改已保存的列表缓存。`deleted-posts.jsonl` 里的帖子继续跳过。此命令不能和 `--refresh`、`--archive`、`--posts-only` 或 `--firecrawl` 一起用。
+
 ### 帖子图文合并
 
 ```bash

@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { deletedPostKey, readDeletedPostKeys } from './deleted-posts.ts'
+import { findLocalPostIds, writeIfAbsent } from './incremental.ts'
 import { FirecrawlAccountError, FirecrawlCrawler } from './firecrawl-crawler.ts'
 import { NativeCrawler, type RequestOptions, SiteAuthError } from './native-crawler.ts'
 
@@ -12,6 +13,7 @@ export interface CrawlOptions extends RequestOptions {
   maxPosts: number
   maxCommentPages: number
   maxListPages: number
+  incremental: boolean
   firecrawlApiKey?: string
   siteAuthTokens?: ReadonlyMap<string, string | undefined>
   log: (msg: string) => void
@@ -48,6 +50,7 @@ export const DEFAULT_OPTIONS: Omit<CrawlOptions, 'outDir' | 'log'> = {
   maxPosts: 0,
   maxCommentPages: 200,
   maxListPages: 4000,
+  incremental: false,
 }
 
 function sanitizeSegment(segment: string): string {
@@ -201,12 +204,15 @@ export class SiteCrawler {
   private readonly postIds = new Set<number>()
   private readonly postIdsDone = new Set<number>()
   private readonly deletedIds = new Set<number>()
+  private readonly localPostIds = new Set<number>()
   private readonly commentIdsDone = new Set<string>()
   private readonly users = new Map<number, Record<string, unknown>>()
   private readonly mediaTasks: MediaItem[] = []
   private readonly mediaSeen = new Map<string, MediaItem>()
   private readonly failures: SiteReport['failures'] = []
   private topics: TopicRecord[] = []
+  private topicHotCache: ApiResponse<TopicRecord[]> | null = null
+  private topicClassCache: ApiResponse<Array<{ cateId: number; cateName: string }>> | null = null
 
   private stats = {
     posts: 0,
@@ -242,20 +248,33 @@ export class SiteCrawler {
     this.log(`[${this.host}] start -> ${this.baseDir}`)
     await fs.mkdir(this.apiDir, { recursive: true })
     await this.loadDeletedIds()
+    await this.loadLocalPostIds()
     await this.loadState()
 
     await this.fetchStaticInfo()
-    await this.fetchTopics()
+    await this.fetchTopics(!this.opts.incremental)
     await this.enumeratePostIds()
-    await this.crawlVideoList()
+    if (!this.opts.incremental)
+      await this.crawlVideoList()
 
-    let ids = [...this.postIds].filter(id => !this.deletedIds.has(id))
-    const skippedDeleted = this.postIds.size - ids.length
-    if (this.opts.maxPosts > 0)
-      ids = ids.slice(0, this.opts.maxPosts)
-    this.log(`[${this.host}] posts to fetch: ${ids.length} (already done: ${this.postIdsDone.size}, deleted: ${skippedDeleted})`)
+    const ids: number[] = []
+    let skippedDeleted = 0
+    let skippedLocal = 0
+    for (const id of this.postIds) {
+      if (this.deletedIds.has(id)) {
+        skippedDeleted++
+        continue
+      }
+      if (this.localPostIds.has(id) || this.postIdsDone.has(id)) {
+        skippedLocal++
+        continue
+      }
+      ids.push(id)
+    }
+    const limited = this.opts.maxPosts > 0 ? ids.slice(0, this.opts.maxPosts) : ids
+    this.log(`[${this.host}] posts to fetch: ${limited.length} (already done: ${this.postIdsDone.size}, local: ${skippedLocal}, deleted: ${skippedDeleted})`)
 
-    await this.mapLimit(ids, this.opts.concurrency, async (id) => {
+    await this.mapLimit(limited, this.opts.concurrency, async (id) => {
       await this.crawlPost(id)
     })
 
@@ -288,7 +307,12 @@ export class SiteCrawler {
       },
       failures: this.failures,
     }
-    await fs.writeFile(path.join(this.baseDir, 'report.json'), `${JSON.stringify(report, null, 2)}\n`)
+    const reportPath = path.join(this.baseDir, 'report.json')
+    const reportBody = `${JSON.stringify(report, null, 2)}\n`
+    if (this.opts.incremental)
+      await writeIfAbsent(reportPath, reportBody)
+    else
+      await fs.writeFile(reportPath, reportBody)
     this.log(`[${this.host}] done: posts=${report.posts} comments=${report.comments} users=${report.users} media=${report.media.downloaded}/${report.media.discovered}`)
     return report
   }
@@ -415,19 +439,43 @@ export class SiteCrawler {
       this.log(`[${this.host}] resume: ${posts.length} posts, ${comments.length} comments, ${users.length} users on disk`)
   }
 
-  private async cachedJson<T>(filePath: string, loader: () => Promise<T>, refresh = this.opts.refresh): Promise<T> {
-    if (!refresh) {
-      try {
-        const text = await fs.readFile(filePath, 'utf8')
-        return JSON.parse(text) as T
-      }
-      catch {
-        // fall through to network
-      }
+  private async readCache<T>(filePath: string): Promise<T | undefined> {
+    let text: string
+    try {
+      text = await fs.readFile(filePath, 'utf8')
+    }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+        return undefined
+      throw error
+    }
+    try {
+      return JSON.parse(text) as T
+    }
+    catch (error) {
+      if (this.opts.incremental)
+        throw new Error(`Refusing to overwrite unreadable cache ${filePath}`, { cause: error })
+      return undefined
+    }
+  }
+
+  private async cachedJson<T>(filePath: string, loader: () => Promise<T>, refresh = this.opts.refresh, discover = false): Promise<T> {
+    if (refresh && this.opts.incremental)
+      throw new Error('incremental crawl cannot refresh existing files')
+    if (!(discover && this.opts.incremental) && !refresh) {
+      const cached = await this.readCache<T>(filePath)
+      if (cached !== undefined)
+        return cached
     }
     const data = await loader()
+    const body = `${JSON.stringify(data, null, 1)}\n`
+    if (this.opts.incremental) {
+      if (!discover)
+        await writeIfAbsent(filePath, body)
+      return data
+    }
     await fs.mkdir(path.dirname(filePath), { recursive: true })
-    await fs.writeFile(filePath, `${JSON.stringify(data, null, 1)}\n`)
+    await fs.writeFile(filePath, body)
     return data
   }
 
@@ -443,8 +491,15 @@ export class SiteCrawler {
     for (const [file, load] of jobs) {
       if (topicsOnly && file !== 'topic_classList.json' && file !== 'topic_hot.json')
         continue
+      if (this.opts.incremental && file !== 'topic_classList.json' && file !== 'topic_hot.json')
+        continue
       try {
-        await this.cachedJson(path.join(this.apiDir, file), load)
+        const discover = this.opts.incremental && (file === 'topic_classList.json' || file === 'topic_hot.json')
+        const data = await this.cachedJson(path.join(this.apiDir, file), load, false, discover)
+        if (file === 'topic_hot.json')
+          this.topicHotCache = data as ApiResponse<TopicRecord[]>
+        if (file === 'topic_classList.json')
+          this.topicClassCache = data as ApiResponse<Array<{ cateId: number; cateName: string }>>
       }
       catch (error) {
         this.recordFailure('static', file, error)
@@ -453,8 +508,8 @@ export class SiteCrawler {
   }
 
   private async fetchTopics(includeDetails = true): Promise<void> {
-    const hot = await this.safeJson<ApiResponse<TopicRecord[]>>(path.join(this.apiDir, 'topic_hot.json'))
-    const classList = await this.safeJson<ApiResponse<Array<{ cateId: number; cateName: string }>>>(path.join(this.apiDir, 'topic_classList.json'))
+    const hot = this.topicHotCache ?? await this.safeJson<ApiResponse<TopicRecord[]>>(path.join(this.apiDir, 'topic_hot.json'))
+    const classList = this.topicClassCache ?? await this.safeJson<ApiResponse<Array<{ cateId: number; cateName: string }>>>(path.join(this.apiDir, 'topic_classList.json'))
     const byId = new Map<number, TopicRecord>()
     for (const topic of hot?.result ?? []) {
       if (typeof topic.id === 'number')
@@ -465,7 +520,7 @@ export class SiteCrawler {
       for (let page = 1; page <= this.opts.maxListPages; page++) {
         try {
           const res = await this.cachedJson<ApiResponse<Paged<TopicRecord>>>(path.join(this.apiDir, `topic_list_cate_${cate.cateId}_p${page}.json`), () =>
-            this.http.getJson('topic/list', { page, classId: cate.cateId }))
+            this.http.getJson('topic/list', { page, classId: cate.cateId }), false, this.opts.incremental)
           const data = res.result?.data ?? []
           for (const topic of data) {
             if (typeof topic.id === 'number')
@@ -511,7 +566,7 @@ export class SiteCrawler {
       const file = path.join(this.apiDir, `list_lastPostNew_p${page}.json`)
       let res: ApiResponse<Paged<PostRecord>>
       try {
-        res = await this.cachedJson(file, () => this.http.getJson('post/lastPostNew', { page, keyword: '' }))
+        res = await this.cachedJson(file, () => this.http.getJson('post/lastPostNew', { page, keyword: '' }), false, this.opts.incremental)
       }
       catch (error) {
         this.recordFailure('list', page, error)
@@ -542,7 +597,7 @@ export class SiteCrawler {
             topicId: topic.id,
             page,
             size: 16,
-          }))
+          }), false, this.opts.incremental)
         }
         catch (error) {
           this.recordFailure('topic-posts', `${topic.id}:${page}`, error)
@@ -564,7 +619,7 @@ export class SiteCrawler {
 
     try {
       const hot = await this.cachedJson<{ hotPost?: PostRecord[] }>(path.join(this.apiDir, 'post_hotPost.json'), () =>
-        this.http.getJson('post/hotPost', { page: 1 }))
+        this.http.getJson('post/hotPost', { page: 1 }), false, this.opts.incremental)
       for (const post of hot.hotPost ?? [])
         add(post)
     }
@@ -598,6 +653,14 @@ export class SiteCrawler {
     }
   }
 
+  private async loadLocalPostIds(): Promise<void> {
+    if (!this.opts.incremental)
+      return
+    for (const id of await findLocalPostIds(this.opts.outDir, this.host))
+      this.localPostIds.add(id)
+    this.log(`[${this.host}] local posts: ${this.localPostIds.size}`)
+  }
+
   private async loadDeletedIds(): Promise<void> {
     const keys = await readDeletedPostKeys(this.opts.outDir)
     const prefix = `${this.host.toLowerCase()}#`
@@ -611,7 +674,7 @@ export class SiteCrawler {
   }
 
   private async crawlPost(id: number): Promise<void> {
-    if (this.deletedIds.has(id) || this.postIdsDone.has(id))
+    if (this.deletedIds.has(id) || this.localPostIds.has(id) || this.postIdsDone.has(id))
       return
     const file = path.join(this.apiDir, 'posts', `post_${id}.json`)
     let res: ApiResponse<PostRecord>
@@ -707,8 +770,25 @@ export class SiteCrawler {
       const prev = merged.get(uid)
       merged.set(uid, prev ? { ...prev, ...user } : user)
     }
+    const file = path.join(this.baseDir, 'users.jsonl')
+    if (this.opts.incremental) {
+      const seen = new Set<number>()
+      for (const user of existing) {
+        const uid = Number(user.uid)
+        if (Number.isFinite(uid))
+          seen.add(uid)
+      }
+      for (const [uid, user] of this.users) {
+        if (seen.has(uid))
+          continue
+        seen.add(uid)
+        await fs.mkdir(path.dirname(file), { recursive: true })
+        await fs.appendFile(file, `${JSON.stringify(user)}\n`)
+      }
+      return
+    }
     const lines = [...merged.values()].map(user => JSON.stringify(user)).join('\n')
-    await fs.writeFile(path.join(this.baseDir, 'users.jsonl'), lines ? `${lines}\n` : '')
+    await fs.writeFile(file, lines ? `${lines}\n` : '')
   }
 
   private enqueueTopicMedia(topic: { coverImage?: unknown; bgImage?: unknown }, topicId: number): void {
@@ -783,12 +863,12 @@ export class SiteCrawler {
       done++
       try {
         const stat = await fs.stat(task.filePath).catch(() => null)
-        if (stat && stat.size > 0) {
+        if (stat && (stat.size > 0 || this.opts.incremental)) {
           this.stats.mediaSkipped++
           this.stats.mediaBytes += stat.size
           return
         }
-        const { bytes, contentType } = await this.http.downloadTo(task.url, task.filePath, imageOnly)
+        const { bytes, contentType } = await this.http.downloadTo(task.url, task.filePath, imageOnly, this.opts.incremental)
         this.stats.mediaDownloaded++
         this.stats.mediaBytes += bytes
         await this.mediaFile.append({
@@ -856,14 +936,21 @@ export async function crawlSites(sites: string[], options: CrawlOptions): Promis
     reports.push(await crawler.run())
   }
   await fs.mkdir(options.outDir, { recursive: true })
-  await fs.writeFile(path.join(options.outDir, 'summary.json'), `${JSON.stringify({
+  const summary = `${JSON.stringify({
     finishedAt: new Date().toISOString(),
     sites: reports,
-  }, null, 2)}\n`)
+  }, null, 2)}\n`
+  const summaryPath = path.join(options.outDir, 'summary.json')
+  if (options.incremental)
+    await writeIfAbsent(summaryPath, summary)
+  else
+    await fs.writeFile(summaryPath, summary)
   return reports
 }
 
 export async function mergePostImages(sites: string[], options: CrawlOptions): Promise<void> {
+  if (options.incremental)
+    throw new Error('incremental crawl cannot rewrite merged posts')
   const posts: PostImageRecord[] = []
   for (const site of new Set(sites)) {
     const crawler = new SiteCrawler(site, options)

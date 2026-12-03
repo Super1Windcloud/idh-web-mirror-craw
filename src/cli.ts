@@ -11,6 +11,7 @@ interface CliArgs {
   firecrawl: boolean
   postsOnly: boolean
   archive: boolean
+  incremental: boolean
   help: boolean
 }
 
@@ -45,6 +46,7 @@ function parseArgs(argv: string[]): CliArgs {
     firecrawl: false,
     postsOnly: false,
     archive: false,
+    incremental: false,
     help: false,
   }
 
@@ -71,6 +73,10 @@ function parseArgs(argv: string[]): CliArgs {
         break
       case '--archive':
         args.archive = true
+        break
+      case '--incremental':
+        args.incremental = true
+        args.options.incremental = true
         break
       case '--concurrency':
         args.options.concurrency = Number(next())
@@ -114,7 +120,7 @@ function parseArgs(argv: string[]): CliArgs {
 }
 
 function showHelp(args: CliArgs): void {
-  const command = args.archive ? 'crawl:archive' : args.firecrawl ? 'crawl:firecrawl' : args.postsOnly ? 'crawl:posts' : 'crawl'
+  const command = args.incremental ? 'crawl:incremental' : args.archive ? 'crawl:archive' : args.firecrawl ? 'crawl:firecrawl' : args.postsOnly ? 'crawl:posts' : 'crawl'
   console.log(`Usage: npm run ${command} -- [options]
 
 Options:
@@ -128,6 +134,7 @@ Options:
   --max-comment-pages <n>   comment pages per post (default: 200)
   --max-list-pages <n>      list pages per feed (default: 4000)
   --refresh                 ignore API caches (list caches only in posts and archive modes)
+  --incremental             add missing posts under the output directory without overwriting or deleting files
   --posts-only              merge public posts and their images, skip comments
   --archive                 crawl public post images and build a deduplicated offline HTML page
   --no-media                skip media downloads
@@ -146,6 +153,10 @@ async function main(): Promise<void> {
 
   if (args.sites.length === 0)
     throw new Error('No sites configured: set CRAWL_SITES in .env or pass --sites')
+  if (args.incremental && (args.archive || args.postsOnly || args.firecrawl))
+    throw new Error('--incremental only runs crawl and cannot rewrite merged posts, the archive, or use Firecrawl')
+  if (args.incremental && args.options.refresh)
+    throw new Error('--incremental cannot be combined with --refresh')
 
   if (args.firecrawl) {
     const apiKey = process.env.FIRECRAWL_API_KEY?.trim() || process.env.API_KEY?.trim()

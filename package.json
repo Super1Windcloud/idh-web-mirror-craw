@@ -26,6 +26,7 @@
     "test": "vitest",
     "login": "node src/login.ts",
     "crawl": "node src/cli.ts",
+    "crawl:incremental": "node src/cli.ts --incremental --out data",
     "crawl:posts": "node src/cli.ts --posts-only --refresh",
     "archive": "node src/cli.ts --archive --refresh",
     "server": "node src/archive-server.ts",

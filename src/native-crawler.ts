@@ -171,7 +171,7 @@ export class NativeCrawler {
     return data
   }
 
-  async downloadTo(url: string, filePath: string, imageOnly = false): Promise<{ bytes: number; contentType: string }> {
+  async downloadTo(url: string, filePath: string, imageOnly = false, noClobber = false): Promise<{ bytes: number; contentType: string }> {
     const res = await this.fetchWithRetry(url, { headers: { Accept: '*/*' } })
     if (!res.ok) {
       await res.body?.cancel()
@@ -199,6 +199,17 @@ export class NativeCrawler {
     if (bytes === 0) {
       await fs.rm(tmpPath, { force: true })
       throw new Error('Empty body')
+    }
+    if (noClobber) {
+      const existing = await fs.stat(filePath).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT')
+          return null
+        throw error
+      })
+      if (existing) {
+        await fs.rm(tmpPath, { force: true })
+        throw new Error(`Refusing to overwrite ${filePath}`)
+      }
     }
     await fs.rename(tmpPath, filePath)
     return { bytes, contentType }
