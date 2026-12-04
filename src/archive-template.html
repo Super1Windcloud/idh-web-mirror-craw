@@ -232,9 +232,7 @@
   function postUrl(source) {
     if (!/^[a-z0-9.-]+$/i.test(source.site) || !Number.isInteger(source.id))
       return ''
-    // idh166 前端复制出来的分享地址使用 idh164.com，不是爬取域名。
-    const base = source.site === 'idh166.com' ? 'https://idh164.com/#/' : 'https://' + source.site + '/#/'
-    return base + 'pages/post/detail?id=' + source.id
+    return 'https://' + source.site + '/#/pages/post/detail?id=' + source.id
   }
 
   function element(tag, text, className) {
