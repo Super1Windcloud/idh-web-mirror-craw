@@ -79,6 +79,8 @@
   h2 { font-size: 1.05rem; line-height: 1.42; margin: 0 0 8px; overflow-wrap: anywhere; }
   .tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
   .tag { color: var(--accent); background: var(--accent-soft); border-radius: 999px; padding: 2px 8px; font-size: .75rem; font-weight: 700; overflow-wrap: anywhere; text-decoration: none; }
+  button.tag { min-height: 0; border: 0; cursor: copy; }
+  button.tag[data-copied='true'] { color: var(--surface); background: var(--accent); }
   .original { display: grid; gap: 4px; margin: -2px 0 8px; }
   .original a { font-size: .78rem; font-weight: 600; overflow-wrap: anywhere; }
   .body-copy {
@@ -244,6 +246,30 @@
     return node
   }
 
+  function phoneDigits(tag) {
+    const phone = /^聯繫\s+(\S.*)$/.exec(tag.trim())
+    return phone ? phone[1].replace(/\D/g, '') : ''
+  }
+
+  async function copyText(value) {
+    try {
+      await navigator.clipboard.writeText(value)
+      return true
+    }
+    catch {
+      const area = document.createElement('textarea')
+      area.value = value
+      area.setAttribute('readonly', '')
+      area.style.position = 'fixed'
+      area.style.opacity = '0'
+      document.body.append(area)
+      area.select()
+      const copied = document.execCommand('copy')
+      area.remove()
+      return copied
+    }
+  }
+
   function imageLink(image, className, index) {
     const link = element('a', '', className)
     link.href = image.path
@@ -348,14 +374,20 @@
     for (const tag of Array.isArray(post.tags) ? post.tags : []) {
       if (typeof tag !== 'string' || !tag.trim())
         continue
-      const phone = /^聯繫\s+(\S.*)$/.exec(tag.trim())
-      const dial = phone ? phone[1].replace(/[^\d+]/g, '') : ''
+      const dial = phoneDigits(tag)
       if (!dial) {
         tags.append(element('span', tag.trim(), 'tag'))
         continue
       }
-      const call = element('a', tag.trim(), 'tag')
-      call.href = 'tel:' + dial
+      const call = element('button', dial, 'tag')
+      call.type = 'button'
+      call.title = '复制号码'
+      call.addEventListener('click', async () => {
+        if (!await copyText(dial))
+          return
+        call.dataset.copied = 'true'
+        window.setTimeout(() => { delete call.dataset.copied }, 1200)
+      })
       tags.append(call)
     }
     if (tags.childElementCount)
