@@ -38,16 +38,6 @@
     outline-offset: 3px;
   }
   .container { max-width: 1180px; margin: auto; padding: 0 28px; }
-  header { background: var(--surface); border-bottom: 1px solid var(--line); }
-  .masthead {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    padding-top: 30px;
-    padding-bottom: 24px;
-  }
-  h1 { margin: 0; font-size: clamp(1.7rem, 3.8vw, 2.7rem); letter-spacing: -.035em; line-height: 1.15; }
   main.container { padding-block: 22px 32px; }
   .filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(160px, .3fr); gap: 14px; }
   label { display: grid; gap: 6px; color: var(--muted); font-size: .88rem; font-weight: 600; min-width: 0; }
@@ -196,16 +186,10 @@
   }
   @media (max-width: 560px) {
     .container { padding-inline: 16px; }
-    .masthead { padding-top: 20px; padding-bottom: 17px; }
     .filters, .posts { grid-template-columns: minmax(0, 1fr); }
     .filters { gap: 9px; }
   }
 </style>
-<header>
-  <div class="container masthead">
-    <h1>帖子图文档案</h1>
-  </div>
-</header>
 <main class="container" id="main">
   <div class="filters">
     <label for="search">搜索帖子
@@ -222,7 +206,7 @@
     <label class="choice" for="page-all"><input type="checkbox" id="page-all">全选已显示</label>
     <button type="button" id="select-filtered">全选筛选结果</button>
     <button type="button" id="clear-selected">取消选择</button>
-    <button type="button" id="delete-selected" class="danger" disabled>删除所选</button>
+    <button type="button" id="delete-selected" class="danger" title="快捷键 Delete" disabled>删除所选</button>
   </div>
   <p class="empty" id="empty" hidden>没有符合条件的帖子。</p>
   <section class="posts" id="posts" aria-label="帖子"></section>
@@ -258,7 +242,6 @@
   const deleteSelected = document.querySelector('#delete-selected')
   const busy = document.querySelector('#busy')
   const busyText = document.querySelector('#busy-text')
-  const pageHeader = document.querySelector('header')
   const pageMain = document.querySelector('#main')
   const viewer = document.querySelector('#viewer')
   const viewerImage = document.querySelector('#viewer-image')
@@ -337,7 +320,6 @@
 
   function syncPageLock() {
     const locked = document.body.dataset.busy === 'true' || !viewer.hidden
-    pageHeader.inert = locked
     pageMain.inert = locked
   }
 
@@ -684,6 +666,17 @@
     syncSelection()
   })
   deleteSelected.addEventListener('click', () => deletePosts(selectedInView()))
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Delete' || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+      return
+    if (document.body.dataset.busy === 'true' || !viewer.hidden || deleteSelected.disabled)
+      return
+    const field = event.target instanceof Element ? event.target.closest('input, textarea, select, [contenteditable="true"]') : null
+    if (field && !(field instanceof HTMLInputElement && /^(checkbox|radio|button|submit|reset|file|range|color)$/.test(field.type)))
+      return
+    event.preventDefault()
+    deletePosts(selectedInView())
+  })
   new IntersectionObserver((entries) => {
     if (entries.some(entry => entry.isIntersecting))
       fill()
