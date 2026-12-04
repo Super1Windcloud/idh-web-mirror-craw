@@ -111,7 +111,7 @@ async function tagsForPost(outDir: string, post: PostImageRecord): Promise<strin
     return stored
   try {
     const text = await fs.readFile(path.join(outDir, post.site, 'api', 'posts', `post_${post.id}.json`), 'utf8')
-    const parsed = JSON.parse(text) as { result?: { discussName?: unknown; topicInfo?: { topicName?: unknown } } }
+    const parsed = JSON.parse(text) as { result?: { name?: unknown; age?: unknown; household?: unknown; service?: unknown; phone?: unknown } }
     return postTags(parsed.result ?? {})
   }
   catch {
@@ -178,6 +178,11 @@ interface StoredPost {
   media?: unknown
   status?: unknown
   isPrivate?: unknown
+  name?: unknown
+  age?: unknown
+  household?: unknown
+  service?: unknown
+  phone?: unknown
   discussName?: unknown
   topicInfo?: { topicName?: unknown }
 }

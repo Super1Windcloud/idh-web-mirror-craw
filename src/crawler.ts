@@ -106,6 +106,11 @@ interface PostRecord {
   video?: string[]
   avatar?: string[]
   userInfo?: { uid?: number; username?: string; avatar?: string; intro?: string; vip?: number; level?: number; gender?: number }
+  name?: string
+  age?: string | number
+  household?: string | number
+  service?: string
+  phone?: string
   discussName?: string
   topicInfo?: { id?: number; topicName?: string; coverImage?: string; bgImage?: string }
   [key: string]: unknown
@@ -146,14 +151,28 @@ export interface PostImageRecord {
   tags?: string[]
 }
 
-export function postTags(post: { discussName?: unknown; topicInfo?: { topicName?: unknown } }): string[] {
-  const topic = typeof post.topicInfo?.topicName === 'string' ? post.topicInfo.topicName.trim() : ''
-  const discuss = typeof post.discussName === 'string' ? post.discussName.trim() : ''
+export function postTags(post: { name?: unknown; age?: unknown; household?: unknown; service?: unknown; phone?: unknown }): string[] {
+  const text = (value: unknown) => {
+    if (typeof value === 'number' && Number.isFinite(value))
+      return String(value)
+    return typeof value === 'string' ? value.trim() : ''
+  }
+  const name = text(post.name)
+  const age = text(post.age)
+  const household = text(post.household)
+  const service = text(post.service)
+  const phone = text(post.phone)
   const tags: string[] = []
-  if (topic)
-    tags.push(topic)
-  if (discuss && discuss !== topic)
-    tags.push(discuss)
+  if (name)
+    tags.push(name)
+  if (age)
+    tags.push(`${age}歲`)
+  if (household)
+    tags.push(`家用 ${household}`)
+  if (service)
+    tags.push(`服務 ${service}`)
+  if (phone)
+    tags.push(`聯繫 ${phone}`)
   return tags
 }
 
