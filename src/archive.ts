@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
-import { comparePostImages, type CrawlOptions, type PostImageRecord, SiteCrawler, writeMergedPostImages } from './crawler.ts'
+import { comparePostImages, type CrawlOptions, type PostImageRecord, postTags, SiteCrawler, writeMergedPostImages } from './crawler.ts'
 import { deletedPostKey, readDeletedPostKeys, recordDeletedPosts } from './deleted-posts.ts'
 import { archiveRootFor } from './incremental.ts'
 import { hasSiteLogin, loginSites } from './login.ts'
@@ -90,9 +90,33 @@ async function buildArchivePosts(posts: PostImageRecord[], outDir: string): Prom
         images.push({ ...image, path: relative.split(path.sep).map(encodeURIComponent).join('/') })
       }
     }
-    deduplicated.push({ ...primary, images, sources: group.map(({ site, id }) => ({ site, id })) })
+    const tags: string[] = []
+    const seenTags = new Set<string>()
+    for (const post of group) {
+      for (const tag of await tagsForPost(outDir, post)) {
+        if (seenTags.has(tag))
+          continue
+        seenTags.add(tag)
+        tags.push(tag)
+      }
+    }
+    deduplicated.push({ ...primary, images, tags, sources: group.map(({ site, id }) => ({ site, id })) })
   }
   return deduplicated
+}
+
+async function tagsForPost(outDir: string, post: PostImageRecord): Promise<string[]> {
+  const stored = (post.tags ?? []).map(tag => tag.trim()).filter(Boolean)
+  if (stored.length)
+    return stored
+  try {
+    const text = await fs.readFile(path.join(outDir, post.site, 'api', 'posts', `post_${post.id}.json`), 'utf8')
+    const parsed = JSON.parse(text) as { result?: { discussName?: unknown; topicInfo?: { topicName?: unknown } } }
+    return postTags(parsed.result ?? {})
+  }
+  catch {
+    return []
+  }
 }
 
 async function writeArchiveFiles(posts: PostImageRecord[], outDir: string, log: (message: string) => void): Promise<void> {
@@ -116,6 +140,25 @@ async function writeArchiveFiles(posts: PostImageRecord[], outDir: string, log: 
   log(`archive ${sorted.length} posts -> ${archivePosts.length} content groups -> ${output}`)
 }
 
+export async function rebuildArchiveIndex(outDir: string): Promise<number> {
+  const root = path.resolve(outDir)
+  const merged = await fs.readFile(path.join(root, 'posts-merged.jsonl'), 'utf8')
+  const posts: PostImageRecord[] = []
+  for (const line of merged.split(/\r?\n/)) {
+    if (!line.trim())
+      continue
+    posts.push(JSON.parse(line) as PostImageRecord)
+  }
+  const template = await fs.readFile(new URL('./archive-template.html', import.meta.url), 'utf8')
+  if (!template.includes(POST_DATA_SLOT))
+    throw new Error('Archive template is missing the post data slot')
+  posts.sort(comparePostImages)
+  const archivePosts = await buildArchivePosts(posts, root)
+  const data = JSON.stringify(archivePosts).replaceAll('<', '\\u003c')
+  await writeAtomic(path.join(root, 'index.html'), template.replace(POST_DATA_SLOT, () => data))
+  return archivePosts.length
+}
+
 export async function crawlPostArchive(sites: string[], options: CrawlOptions): Promise<void> {
   if (options.incremental)
     throw new Error('incremental crawl cannot rewrite the archive')
@@ -135,6 +178,8 @@ interface StoredPost {
   media?: unknown
   status?: unknown
   isPrivate?: unknown
+  discussName?: unknown
+  topicInfo?: { topicName?: unknown }
 }
 
 function isPublicPost(post: StoredPost): boolean {
@@ -301,6 +346,7 @@ async function postRecord(archiveRoot: string, outDir: string, host: string, pos
     title,
     content,
     images,
+    tags: postTags(post),
   }
 }
 

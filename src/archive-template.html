@@ -77,6 +77,8 @@
   .entry { padding: 15px; }
   .meta { color: var(--muted); font-size: .78rem; margin: 0 0 8px; overflow-wrap: anywhere; }
   h2 { font-size: 1.05rem; line-height: 1.42; margin: 0 0 8px; overflow-wrap: anywhere; }
+  .tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
+  .tag { color: var(--accent); background: var(--accent-soft); border-radius: 999px; padding: 2px 8px; font-size: .75rem; font-weight: 700; }
   .original { display: grid; gap: 4px; margin: -2px 0 8px; }
   .original a { font-size: .78rem; font-weight: 600; overflow-wrap: anywhere; }
   .body-copy {
@@ -216,7 +218,7 @@
   function remember(post) {
     return {
       post,
-      text: [post.title, post.content, ...post.sources.flatMap(source => [source.id, postUrl(source)])].join('\n').toLocaleLowerCase(),
+      text: [post.title, post.content, ...(Array.isArray(post.tags) ? post.tags : []), ...post.sources.flatMap(source => [source.id, postUrl(source)])].join('\n').toLocaleLowerCase(),
     }
   }
 
@@ -328,6 +330,13 @@
     const sources = post.sources.map(source => source.site + ' #' + source.id).join(' / ')
     const meta = [sources, post.createTime].filter(Boolean)
     body.append(element('p', meta.join(' · '), 'meta'))
+    const tags = element('div', '', 'tags')
+    for (const tag of Array.isArray(post.tags) ? post.tags : []) {
+      if (typeof tag === 'string' && tag.trim())
+        tags.append(element('span', tag.trim(), 'tag'))
+    }
+    if (tags.childElementCount)
+      body.append(tags)
     body.append(element('h2', post.title || '无标题'))
     const links = element('div', '', 'original')
     for (const source of post.sources) {

@@ -106,6 +106,7 @@ interface PostRecord {
   video?: string[]
   avatar?: string[]
   userInfo?: { uid?: number; username?: string; avatar?: string; intro?: string; vip?: number; level?: number; gender?: number }
+  discussName?: string
   topicInfo?: { id?: number; topicName?: string; coverImage?: string; bgImage?: string }
   [key: string]: unknown
 }
@@ -142,6 +143,18 @@ export interface PostImageRecord {
   title: string
   content: string
   images: Array<{ url: string; path: string | null }>
+  tags?: string[]
+}
+
+export function postTags(post: { discussName?: unknown; topicInfo?: { topicName?: unknown } }): string[] {
+  const topic = typeof post.topicInfo?.topicName === 'string' ? post.topicInfo.topicName.trim() : ''
+  const discuss = typeof post.discussName === 'string' ? post.discussName.trim() : ''
+  const tags: string[] = []
+  if (topic)
+    tags.push(topic)
+  if (discuss && discuss !== topic)
+    tags.push(discuss)
+  return tags
 }
 
 class JsonlFile {
@@ -386,6 +399,7 @@ export class SiteCrawler {
           title,
           content,
           images: [...images.values()],
+          tags: postTags(post),
         })
       }
     })
