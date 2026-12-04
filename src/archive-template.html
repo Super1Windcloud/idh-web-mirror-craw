@@ -338,10 +338,24 @@
 
   searchable = archivePosts.map(remember)
 
-  function phonePrefix(post) {
+  const phoneRegionOrder = ['中国大陆', '中国香港', '中国澳门']
+
+  function phoneRegion(post) {
     const tag = (Array.isArray(post.tags) ? post.tags : []).find(item => typeof item === 'string' && item.startsWith('聯繫'))
-    const digits = tag ? tag.replace(/\D/g, '') : ''
-    return digits.length >= 7 ? digits.slice(0, 3) : ''
+    let digits = tag ? tag.replace(/\D/g, '') : ''
+    if (digits.startsWith('00'))
+      digits = digits.slice(2)
+    if (digits.startsWith('853') && digits.length === 11)
+      return '中国澳门'
+    if (digits.startsWith('852') && digits.length === 11)
+      return '中国香港'
+    if (digits.startsWith('86') && digits.length === 13 && digits[2] === '1')
+      return '中国大陆'
+    if (digits.length === 11 && digits.startsWith('1'))
+      return '中国大陆'
+    if (digits.length === 8 && (digits.startsWith('6') || digits.startsWith('28')))
+      return '中国澳门'
+    return ''
   }
 
   function filterValues(kind) {
@@ -356,11 +370,17 @@
           if (place) values.add(place)
       }
       else if (kind === 'phone') {
-        const prefix = phonePrefix(post)
-        if (prefix) values.add(prefix)
+        const region = phoneRegion(post)
+        if (region) values.add(region)
       }
     }
-    return [...values].sort((left, right) => left.localeCompare(right, 'zh-CN'))
+    return [...values].sort((left, right) => {
+      const leftIndex = phoneRegionOrder.indexOf(left)
+      const rightIndex = phoneRegionOrder.indexOf(right)
+      if (leftIndex !== -1 || rightIndex !== -1)
+        return (leftIndex === -1 ? phoneRegionOrder.length : leftIndex) - (rightIndex === -1 ? phoneRegionOrder.length : rightIndex)
+      return left.localeCompare(right, 'zh-CN')
+    })
   }
 
   function renderFilterValues() {
@@ -393,7 +413,7 @@
     if (kind === 'place')
       return Array.isArray(post.places) && post.places.includes(value)
     if (kind === 'phone')
-      return phonePrefix(post) === value
+      return phoneRegion(post) === value
     return true
   }
 
