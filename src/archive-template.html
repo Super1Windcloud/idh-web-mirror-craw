@@ -77,6 +77,8 @@
   .entry { padding: 15px; }
   .meta { color: var(--muted); font-size: .78rem; margin: 0 0 8px; overflow-wrap: anywhere; }
   h2 { font-size: 1.05rem; line-height: 1.42; margin: 0 0 8px; overflow-wrap: anywhere; }
+  .original { display: grid; gap: 4px; margin: -2px 0 8px; }
+  .original a { font-size: .78rem; font-weight: 600; overflow-wrap: anywhere; }
   .body-copy {
     margin: 0;
     font-size: .91rem;
@@ -214,7 +216,7 @@
   function remember(post) {
     return {
       post,
-      text: [post.title, post.content, ...post.sources.map(source => source.id)].join('\n').toLocaleLowerCase(),
+      text: [post.title, post.content, ...post.sources.flatMap(source => [source.id, postUrl(source)])].join('\n').toLocaleLowerCase(),
     }
   }
 
@@ -225,6 +227,14 @@
     option.value = domain
     option.textContent = domain
     site.append(option)
+  }
+
+  function postUrl(source) {
+    if (!/^[a-z0-9.-]+$/i.test(source.site) || !Number.isInteger(source.id))
+      return ''
+    // idh166 前端复制出来的分享地址使用 idh164.com，不是爬取域名。
+    const base = source.site === 'idh166.com' ? 'https://idh164.com/#/' : 'https://' + source.site + '/#/'
+    return base + 'pages/post/detail?id=' + source.id
   }
 
   function element(tag, text, className) {
@@ -321,6 +331,19 @@
     const meta = [sources, post.createTime].filter(Boolean)
     body.append(element('p', meta.join(' · '), 'meta'))
     body.append(element('h2', post.title || '无标题'))
+    const links = element('div', '', 'original')
+    for (const source of post.sources) {
+      const url = postUrl(source)
+      if (!url)
+        continue
+      const link = element('a', url)
+      link.href = url
+      link.target = '_blank'
+      link.rel = 'noopener noreferrer'
+      links.append(link)
+    }
+    if (links.childElementCount)
+      body.append(links)
     if (post.content) body.append(element('p', post.content, 'body-copy'))
     if (post.content || images.length > 1) {
       const label = !post.content ? '展开图片' : images.length > 1 ? '展开正文和图片' : '展开正文'
