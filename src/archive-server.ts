@@ -1,8 +1,22 @@
-import { createReadStream } from 'node:fs'
+import { createReadStream, watch, type FSWatcher } from 'node:fs'
 import http from 'node:http'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { deleteArchivePosts, type ArchiveSource } from './archive.ts'
+
+const RELOAD_SCRIPT = `<script>
+(function () {
+  if (!window.EventSource) return
+  var source = new EventSource('/archive/reload')
+  source.addEventListener('reload', function () { location.reload() })
+})()
+</script>
+`
+
+export interface RunningArchiveServer {
+  url: string
+  close: () => Promise<void>
+}
 
 function archiveRoot(): string {
   const args = process.argv.slice(2)
@@ -59,6 +73,26 @@ function fileInArchive(root: string, urlPath: string): string | null {
   return target
 }
 
+function isIndexPage(root: string, file: string): boolean {
+  return path.resolve(file).toLowerCase() === path.join(root, 'index.html').toLowerCase()
+}
+
+function withReload(html: string): string {
+  if (html.includes('/archive/reload'))
+    return html
+  const closing = html.lastIndexOf('</html>')
+  if (closing === -1)
+    return html + RELOAD_SCRIPT
+  return `${html.slice(0, closing)}${RELOAD_SCRIPT}${html.slice(closing)}`
+}
+
+function eventName(filename: string | Buffer | null): string {
+  if (!filename)
+    return ''
+  const value = Buffer.isBuffer(filename) ? filename.toString('utf8') : filename
+  return path.basename(value).toLowerCase()
+}
+
 async function readBody(request: http.IncomingMessage): Promise<string> {
   const chunks: Buffer[] = []
   let size = 0
@@ -81,11 +115,59 @@ function sendJson(response: http.ServerResponse, status: number, body: unknown):
   response.end(payload)
 }
 
-async function main(): Promise<void> {
-  const root = archiveRoot()
-  await fs.access(path.join(root, 'index.html'))
+function writeClient(client: http.ServerResponse, chunk: string): void {
+  if (client.destroyed || client.writableEnded)
+    return
+  try {
+    client.write(chunk)
+  }
+  catch {
+    client.destroy()
+  }
+}
+
+export async function startArchiveServer(root: string, port = 0): Promise<RunningArchiveServer> {
+  const archive = path.resolve(root)
+  const indexPath = path.join(archive, 'index.html')
+  await fs.access(indexPath)
   let chain = Promise.resolve()
-  const port = Number(process.env.ARCHIVE_PORT ?? 4173)
+  const clients = new Set<http.ServerResponse>()
+  let reloadTimer: ReturnType<typeof setTimeout> | undefined
+
+  const publish = (): void => {
+    const payload = 'event: reload\ndata: index.html\n\n'
+    for (const client of clients)
+      writeClient(client, payload)
+  }
+
+  // index.html is replaced by delete-then-rename. Wait until the new file is present.
+  const scheduleReload = (attempt = 0): void => {
+    clearTimeout(reloadTimer)
+    reloadTimer = setTimeout(() => {
+      void fs.stat(indexPath).then((info) => {
+        if (info.isFile() && info.size > 0)
+          publish()
+        else if (attempt < 8)
+          scheduleReload(attempt + 1)
+      }).catch(() => {
+        if (attempt < 8)
+          scheduleReload(attempt + 1)
+      })
+    }, 100)
+  }
+
+  const watcher: FSWatcher = watch(archive, { persistent: true }, (_event, filename) => {
+    if (eventName(filename) === 'index.html')
+      scheduleReload()
+  })
+  watcher.on('error', () => {})
+
+  const heartbeat = setInterval(() => {
+    for (const client of clients)
+      writeClient(client, ': ping\n\n')
+  }, 25_000)
+  heartbeat.unref()
+
   const server = http.createServer((request, response) => {
     void handle(request, response)
   })
@@ -99,19 +181,40 @@ async function main(): Promise<void> {
           sendJson(response, 400, { error: 'sources must be an array' })
           return
         }
-        const run = chain.then(() => deleteArchivePosts(root, body.sources ?? []))
+        const run = chain.then(() => deleteArchivePosts(archive, body.sources ?? []))
         chain = run.then(() => {}, () => {})
         const removed = await run
         sendJson(response, 200, { removed })
+        return
+      }
+      if (request.method === 'GET' && url.pathname === '/archive/reload') {
+        response.writeHead(200, {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache, no-transform',
+          'Connection': 'keep-alive',
+        })
+        response.write('retry: 1000\n\n')
+        clients.add(response)
+        response.on('close', () => clients.delete(response))
         return
       }
       if (request.method !== 'GET' && request.method !== 'HEAD') {
         sendJson(response, 405, { error: 'method not allowed' })
         return
       }
-      const file = fileInArchive(root, url.pathname)
+      const file = fileInArchive(archive, url.pathname)
       if (!file) {
         sendJson(response, 400, { error: 'invalid path' })
+        return
+      }
+      if (isIndexPage(archive, file)) {
+        const page = Buffer.from(withReload(await fs.readFile(file, 'utf8')))
+        response.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Length': page.length,
+          'Cache-Control': 'no-cache',
+        })
+        response.end(request.method === 'HEAD' ? undefined : page)
         return
       }
       const info = await fs.stat(file)
@@ -142,7 +245,31 @@ async function main(): Promise<void> {
     server.once('error', reject)
     server.listen(port, '127.0.0.1', () => resolve())
   })
-  console.log(`archive http://127.0.0.1:${port}`)
+  const address = server.address()
+  if (!address || typeof address === 'string')
+    throw new Error('archive server has no TCP port')
+
+  return {
+    url: `http://127.0.0.1:${address.port}`,
+    async close() {
+      clearTimeout(reloadTimer)
+      clearInterval(heartbeat)
+      watcher.close()
+      for (const client of clients)
+        client.end()
+      clients.clear()
+      await new Promise<void>((resolve, reject) => {
+        server.close(error => error ? reject(error) : resolve())
+      })
+    },
+  }
+}
+
+async function main(): Promise<void> {
+  const root = archiveRoot()
+  const port = Number(process.env.ARCHIVE_PORT ?? 4173)
+  const server = await startArchiveServer(root, port)
+  console.log(`archive ${server.url}`)
 }
 
 if (import.meta.main)
