@@ -72,7 +72,19 @@
   .status { color: var(--muted); margin: 17px 0; font-size: .92rem; }
   .posts { display: grid; align-items: start; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 15px; }
   article { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; min-width: 0; }
-  .hero { display: block; background: var(--accent-soft); border-radius: 11px 11px 0 0; overflow: hidden; }
+  button.shot {
+    display: block;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    min-height: 0;
+    background: transparent;
+    border-radius: 0;
+    color: inherit;
+    cursor: zoom-in;
+  }
+  button.hero { background: var(--accent-soft); border-radius: 11px 11px 0 0; overflow: hidden; }
   .hero img { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; }
   .entry { padding: 15px; }
   .meta { color: var(--muted); font-size: .78rem; margin: 0 0 8px; overflow-wrap: anywhere; }
@@ -98,7 +110,7 @@
   .expand { color: var(--accent); border: 0; padding: 0; min-height: 34px; display: block; margin: 8px 0 -4px; background: none; font-size: .87rem; font-weight: 600; }
   button { cursor: pointer; }
   button:disabled { color: var(--muted); opacity: .52; cursor: default; }
-  body[data-busy='true'] { overflow: hidden; }
+  body[data-busy='true'], body[data-viewer='true'] { overflow: hidden; }
   #busy {
     position: fixed;
     inset: 0;
@@ -135,7 +147,48 @@
     .spinner { animation: none; }
   }
   .gallery { margin-top: 12px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .gallery button.shot { border-radius: 6px; overflow: hidden; }
   .gallery img { aspect-ratio: 1; object-fit: cover; display: block; width: 100%; border-radius: 6px; background: var(--accent-soft); }
+  #viewer {
+    position: fixed;
+    inset: 0;
+    z-index: 25;
+    background: #000;
+    cursor: zoom-out;
+  }
+  #viewer img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: #000;
+    pointer-events: none;
+  }
+  #viewer-count {
+    position: absolute;
+    left: 50%;
+    bottom: 16px;
+    transform: translateX(-50%);
+    margin: 0;
+    color: #fff;
+    font-size: .92rem;
+    font-weight: 700;
+    pointer-events: none;
+    text-shadow: 0 1px 4px #000;
+  }
+  #viewer-close {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    z-index: 1;
+    min-height: 36px;
+    padding: 6px 14px;
+    border: 0;
+    border-radius: 999px;
+    background: color-mix(in srgb, #000 45%, transparent);
+    color: #fff;
+    cursor: pointer;
+  }
   .empty { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--muted); padding: 16px; }
   #more { height: 1px; }
   @media (max-width: 860px) {
@@ -175,6 +228,11 @@
   <section class="posts" id="posts" aria-label="帖子"></section>
   <div id="more" aria-hidden="true"></div>
 </main>
+<div id="viewer" hidden role="dialog" aria-modal="true" aria-label="图片预览">
+  <img id="viewer-image" alt="">
+  <p id="viewer-count"></p>
+  <button type="button" id="viewer-close">关闭</button>
+</div>
 <div id="busy" hidden role="alertdialog" aria-modal="true" aria-labelledby="busy-text">
   <div class="busy-card">
     <div class="spinner" aria-hidden="true"></div>
@@ -202,6 +260,13 @@
   const busyText = document.querySelector('#busy-text')
   const pageHeader = document.querySelector('header')
   const pageMain = document.querySelector('#main')
+  const viewer = document.querySelector('#viewer')
+  const viewerImage = document.querySelector('#viewer-image')
+  const viewerCount = document.querySelector('#viewer-count')
+  const viewerClose = document.querySelector('#viewer-close')
+  let viewerImages = []
+  let viewerIndex = 0
+  let viewerWheel = 0
   let deleting = false
   let searchable = []
   let shown = []
@@ -270,18 +335,62 @@
     }
   }
 
-  function imageLink(image, className, index) {
-    const link = element('a', '', className)
-    link.href = image.path
-    link.target = '_blank'
-    link.rel = 'noopener'
+  function syncPageLock() {
+    const locked = document.body.dataset.busy === 'true' || !viewer.hidden
+    pageHeader.inert = locked
+    pageMain.inert = locked
+  }
+
+  function renderViewer() {
+    const image = viewerImages[viewerIndex]
+    viewerImage.src = image.path
+    viewerImage.alt = '第 ' + (viewerIndex + 1) + ' 张，共 ' + viewerImages.length + ' 张'
+    viewerCount.textContent = (viewerIndex + 1) + ' / ' + viewerImages.length
+  }
+
+  function openViewer(images, index) {
+    if (document.body.dataset.busy === 'true' || !images.length)
+      return
+    viewerImages = images
+    viewerIndex = index
+    viewerWheel = 0
+    renderViewer()
+    viewer.hidden = false
+    document.body.dataset.viewer = 'true'
+    syncPageLock()
+    viewerClose.focus()
+  }
+
+  function closeViewer() {
+    if (viewer.hidden)
+      return
+    viewer.hidden = true
+    viewerImage.removeAttribute('src')
+    viewerImages = []
+    viewerWheel = 0
+    delete document.body.dataset.viewer
+    syncPageLock()
+  }
+
+  function stepViewer(delta) {
+    if (viewerImages.length < 2)
+      return
+    viewerIndex = (viewerIndex + delta + viewerImages.length) % viewerImages.length
+    renderViewer()
+  }
+
+  function imageButton(images, index, className) {
+    const image = images[index]
+    const button = element('button', '', className ? className + ' shot' : 'shot')
+    button.type = 'button'
     const img = element('img')
     img.src = image.path
-    img.alt = '查看第 ' + index + ' 张帖子图片'
+    img.alt = '查看第 ' + (index + 1) + ' 张帖子图片'
     img.loading = 'lazy'
     img.decoding = 'async'
-    link.append(img)
-    return link
+    button.append(img)
+    button.addEventListener('click', () => openViewer(images, index))
+    return button
   }
 
   function renderedPosts() {
@@ -332,7 +441,7 @@
     article.dataset.key = key
     article.dataset.selected = String(selected.has(key))
     const images = post.images.filter(image => image.path)
-    if (images.length) article.append(imageLink(images[0], 'hero', 1))
+    if (images.length) article.append(imageButton(images, 0, 'hero'))
     const body = element('div', '', 'entry')
     const bar = element('div', '', 'card-bar')
     const choice = element('label', '', 'choice')
@@ -401,7 +510,7 @@
       toggle.type = 'button'
       toggle.setAttribute('aria-expanded', 'true')
       for (const [index, image] of images.slice(1).entries())
-        photos.append(imageLink(image, '', index + 2))
+        photos.append(imageButton(images, index + 1, ''))
       photos.hidden = images.length < 2
       toggle.addEventListener('click', () => {
         const expanded = article.dataset.expanded !== 'true'
@@ -425,11 +534,37 @@
       document.body.dataset.busy = 'true'
     else
       delete document.body.dataset.busy
-    pageHeader.inert = active
-    pageMain.inert = active
+    syncPageLock()
     if (active)
       busyText.focus()
   }
+
+  viewer.addEventListener('wheel', (event) => {
+    if (viewer.hidden)
+      return
+    event.preventDefault()
+    const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? window.innerHeight : 1
+    viewerWheel += event.deltaY * scale
+    if (Math.abs(viewerWheel) < 60)
+      return
+    const direction = viewerWheel > 0 ? 1 : -1
+    viewerWheel = 0
+    stepViewer(direction)
+  }, { passive: false })
+  viewer.addEventListener('click', (event) => {
+    if (event.target.closest('button'))
+      return
+    closeViewer()
+  })
+  viewerClose.addEventListener('click', closeViewer)
+  document.addEventListener('keydown', (event) => {
+    if (viewer.hidden || document.body.dataset.busy === 'true')
+      return
+    if (event.key !== 'Escape')
+      return
+    event.preventDefault()
+    closeViewer()
+  })
 
   document.addEventListener('keydown', (event) => {
     if (document.body.dataset.busy !== 'true')
