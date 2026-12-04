@@ -44,7 +44,7 @@
     top: 0;
     z-index: 4;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(160px, .3fr);
+    grid-template-columns: minmax(0, 1fr) minmax(280px, .9fr);
     gap: 14px;
     margin: 0;
     padding: 12px 0;
@@ -52,6 +52,8 @@
     border-bottom: 1px solid var(--line);
   }
   label { display: grid; gap: 6px; color: var(--muted); font-size: .88rem; font-weight: 600; min-width: 0; }
+  .filter-fields { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; }
+  select:disabled { opacity: .52; }
   input, select, button {
     font: inherit;
     color: var(--ink);
@@ -223,7 +225,7 @@
   }
   @media (max-width: 560px) {
     .container { padding-inline: 16px; }
-    .filters, .posts { grid-template-columns: minmax(0, 1fr); }
+    .filters, .posts, .filter-fields { grid-template-columns: minmax(0, 1fr); }
     .filters { gap: 9px; }
   }
 </style>
@@ -232,10 +234,18 @@
     <label for="search">搜索帖子
       <input type="search" id="search" placeholder="标题、正文或帖子 ID" autocomplete="off">
     </label>
-    <label for="site">来源站点
-      <select id="site">
-        <option value="">全部站点</option>
-      </select>
+    <label>自定义过滤
+      <span class="filter-fields">
+        <select id="filter-kind" aria-label="过滤类型">
+          <option value="">全部</option>
+          <option value="site">站点</option>
+          <option value="place">地址</option>
+          <option value="phone">手机号区域</option>
+        </select>
+        <select id="filter-value" aria-label="过滤值" disabled>
+          <option value="">全部</option>
+        </select>
+      </span>
     </label>
   </div>
   <p class="status" id="status" role="status"></p>
@@ -278,7 +288,8 @@
   const pack = number => number.toLocaleString('zh-CN')
   const batchSize = 24
   const search = document.querySelector('#search')
-  const site = document.querySelector('#site')
+  const filterKind = document.querySelector('#filter-kind')
+  const filterValue = document.querySelector('#filter-value')
   const status = document.querySelector('#status')
   const gallery = document.querySelector('#posts')
   const empty = document.querySelector('#empty')
@@ -327,11 +338,63 @@
 
   searchable = archivePosts.map(remember)
 
-  for (const domain of [...new Set(searchable.flatMap(({ post }) => post.sources.map(source => source.site)))].sort()) {
-    const option = document.createElement('option')
-    option.value = domain
-    option.textContent = domain
-    site.append(option)
+  function phonePrefix(post) {
+    const tag = (Array.isArray(post.tags) ? post.tags : []).find(item => typeof item === 'string' && item.startsWith('聯繫'))
+    const digits = tag ? tag.replace(/\D/g, '') : ''
+    return digits.length >= 7 ? digits.slice(0, 3) : ''
+  }
+
+  function filterValues(kind) {
+    const values = new Set()
+    for (const { post } of searchable) {
+      if (kind === 'site') {
+        for (const source of post.sources)
+          values.add(source.site)
+      }
+      else if (kind === 'place') {
+        for (const place of Array.isArray(post.places) ? post.places : [])
+          if (place) values.add(place)
+      }
+      else if (kind === 'phone') {
+        const prefix = phonePrefix(post)
+        if (prefix) values.add(prefix)
+      }
+    }
+    return [...values].sort((left, right) => left.localeCompare(right, 'zh-CN'))
+  }
+
+  function renderFilterValues() {
+    const previous = filterValue.value
+    const kind = filterKind.value
+    filterValue.replaceChildren()
+    const all = document.createElement('option')
+    all.value = ''
+    all.textContent = '全部'
+    filterValue.append(all)
+    filterValue.disabled = !kind
+    if (!kind)
+      return
+    for (const value of filterValues(kind)) {
+      const option = document.createElement('option')
+      option.value = value
+      option.textContent = value
+      filterValue.append(option)
+    }
+    filterValue.value = [...filterValue.options].some(option => option.value === previous) ? previous : ''
+  }
+
+  function matchesFilter(post) {
+    const kind = filterKind.value
+    const value = filterValue.value
+    if (!kind || !value)
+      return true
+    if (kind === 'site')
+      return post.sources.some(source => source.site === value)
+    if (kind === 'place')
+      return Array.isArray(post.places) && post.places.includes(value)
+    if (kind === 'phone')
+      return phonePrefix(post) === value
+    return true
   }
 
   function postUrl(source) {
@@ -726,7 +789,8 @@
 
   function refreshShown(resetSelection) {
     const needle = search.value.trim().toLocaleLowerCase()
-    shown = searchable.filter(({post, text}) => (!site.value || post.sources.some(source => source.site === site.value)) && (!needle || text.includes(needle))).map(({post}) => post)
+    renderFilterValues()
+    shown = searchable.filter(({post, text}) => matchesFilter(post) && (!needle || text.includes(needle))).map(({post}) => post)
     if (resetSelection) {
       selected.clear()
       rendered = 0
@@ -755,7 +819,11 @@
   }
 
   search.addEventListener('input', filter)
-  site.addEventListener('change', filter)
+  filterKind.addEventListener('change', () => {
+    filterValue.value = ''
+    filter()
+  })
+  filterValue.addEventListener('change', filter)
   pageAll.addEventListener('change', () => {
     for (const post of renderedPosts()) {
       if (pageAll.checked) selected.add(postKey(post))

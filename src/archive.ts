@@ -10,6 +10,7 @@ import { SiteAuthError } from './native-crawler.ts'
 
 interface ArchivePost extends PostImageRecord {
   sources: Array<Pick<PostImageRecord, 'site' | 'id'>>
+  places?: string[]
 }
 
 const POST_DATA_SLOT = '<!-- ARCHIVE_POSTS -->'
@@ -91,31 +92,40 @@ async function buildArchivePosts(posts: PostImageRecord[], outDir: string): Prom
       }
     }
     const tags: string[] = []
+    const places: string[] = []
     const seenTags = new Set<string>()
+    const seenPlaces = new Set<string>()
     for (const post of group) {
-      for (const tag of await tagsForPost(outDir, post)) {
+      const fields = await archiveFields(outDir, post)
+      for (const tag of fields.tags) {
         if (seenTags.has(tag))
           continue
         seenTags.add(tag)
         tags.push(tag)
       }
+      for (const place of fields.places) {
+        if (seenPlaces.has(place))
+          continue
+        seenPlaces.add(place)
+        places.push(place)
+      }
     }
-    deduplicated.push({ ...primary, images, tags, sources: group.map(({ site, id }) => ({ site, id })) })
+    deduplicated.push({ ...primary, images, tags, ...(places.length ? { places } : {}), sources: group.map(({ site, id }) => ({ site, id })) })
   }
   return deduplicated
 }
 
-async function tagsForPost(outDir: string, post: PostImageRecord): Promise<string[]> {
+async function archiveFields(outDir: string, post: PostImageRecord): Promise<{ tags: string[], places: string[] }> {
   const stored = (post.tags ?? []).map(tag => tag.trim()).filter(Boolean)
-  if (stored.length)
-    return stored
   try {
     const text = await fs.readFile(path.join(outDir, post.site, 'api', 'posts', `post_${post.id}.json`), 'utf8')
-    const parsed = JSON.parse(text) as { result?: { name?: unknown; age?: unknown; household?: unknown; service?: unknown; phone?: unknown } }
-    return postTags(parsed.result ?? {})
+    const parsed = JSON.parse(text) as { result?: { name?: unknown, age?: unknown, household?: unknown, service?: unknown, phone?: unknown, topicInfo?: { topicName?: unknown } | null } }
+    const result = parsed.result ?? {}
+    const topicName = typeof result.topicInfo?.topicName === 'string' ? result.topicInfo.topicName.trim() : ''
+    return { tags: stored.length ? stored : postTags(result), places: topicName ? [topicName] : [] }
   }
   catch {
-    return []
+    return { tags: stored, places: [] }
   }
 }
 
