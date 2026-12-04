@@ -38,8 +38,19 @@
     outline-offset: 3px;
   }
   .container { max-width: 1180px; margin: auto; padding: 0 28px; }
-  main.container { padding-block: 22px 32px; }
-  .filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(160px, .3fr); gap: 14px; }
+  main.container { padding-block: 0 32px; }
+  .filters {
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(160px, .3fr);
+    gap: 14px;
+    margin: 0;
+    padding: 12px 0;
+    background: var(--paper);
+    border-bottom: 1px solid var(--line);
+  }
   label { display: grid; gap: 6px; color: var(--muted); font-size: .88rem; font-weight: 600; min-width: 0; }
   input, select, button {
     font: inherit;
