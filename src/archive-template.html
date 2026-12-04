@@ -92,6 +92,42 @@
   .expand { color: var(--accent); border: 0; padding: 0; min-height: 34px; display: block; margin: 8px 0 -4px; background: none; font-size: .87rem; font-weight: 600; }
   button { cursor: pointer; }
   button:disabled { color: var(--muted); opacity: .52; cursor: default; }
+  body[data-busy='true'] { overflow: hidden; }
+  #busy {
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+    display: grid;
+    place-items: center;
+    background: color-mix(in srgb, var(--paper) 78%, transparent);
+    cursor: progress;
+    touch-action: none;
+  }
+  .busy-card {
+    display: grid;
+    justify-items: center;
+    gap: 12px;
+    min-width: 180px;
+    margin: 0;
+    padding: 22px 28px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface);
+    box-shadow: 0 12px 40px color-mix(in srgb, var(--ink) 16%, transparent);
+  }
+  #busy-text { margin: 0; font-weight: 600; }
+  .spinner {
+    width: 28px;
+    height: 28px;
+    border: 3px solid var(--line);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin .7s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) {
+    .spinner { animation: none; }
+  }
   .gallery { margin-top: 12px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
   .gallery img { aspect-ratio: 1; object-fit: cover; display: block; width: 100%; border-radius: 6px; background: var(--accent-soft); }
   .empty { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--muted); padding: 16px; }
@@ -133,6 +169,12 @@
   <section class="posts" id="posts" aria-label="帖子"></section>
   <div id="more" aria-hidden="true"></div>
 </main>
+<div id="busy" hidden role="alertdialog" aria-modal="true" aria-labelledby="busy-text">
+  <div class="busy-card">
+    <div class="spinner" aria-hidden="true"></div>
+    <p id="busy-text" tabindex="-1">正在删除…</p>
+  </div>
+</div>
 <script type="application/json" id="post-data"><!-- ARCHIVE_POSTS --></script>
 <script>
   'use strict'
@@ -150,6 +192,10 @@
   const selectFiltered = document.querySelector('#select-filtered')
   const clearSelected = document.querySelector('#clear-selected')
   const deleteSelected = document.querySelector('#delete-selected')
+  const busy = document.querySelector('#busy')
+  const busyText = document.querySelector('#busy-text')
+  const pageHeader = document.querySelector('header')
+  const pageMain = document.querySelector('#main')
   let deleting = false
   let searchable = []
   let shown = []
@@ -299,6 +345,28 @@
     return article
   }
 
+  function setBusy(active, label) {
+    deleting = active
+    if (label)
+      busyText.textContent = label
+    busy.hidden = !active
+    if (active)
+      document.body.dataset.busy = 'true'
+    else
+      delete document.body.dataset.busy
+    pageHeader.inert = active
+    pageMain.inert = active
+    if (active)
+      busyText.focus()
+  }
+
+  document.addEventListener('keydown', (event) => {
+    if (document.body.dataset.busy !== 'true')
+      return
+    event.preventDefault()
+    event.stopPropagation()
+  }, true)
+
   async function deletePosts(list) {
     if (!list.length || deleting) return
     const message = list.length === 1 ? '删除这篇帖子及其数据源？' : '删除选中的 ' + pack(list.length) + ' 篇帖子及其数据源？'
@@ -313,7 +381,7 @@
         sources.push({ site: source.site, id: source.id })
       }
     }
-    deleting = true
+    setBusy(true, list.length === 1 ? '正在删除…' : '正在删除 ' + pack(list.length) + ' 篇…')
     try {
       const response = await fetch('/archive/delete', {
         method: 'POST',
@@ -336,7 +404,7 @@
       window.alert('数据源没有删除，帖子仍保留。请先运行 npm run archive:serve，再用它打开的页面删除。')
     }
     finally {
-      deleting = false
+      setBusy(false)
     }
   }
 
