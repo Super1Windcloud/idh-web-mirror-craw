@@ -243,6 +243,7 @@
           <option value="phone">手机号区域</option>
           <option value="height">身高</option>
           <option value="weight">体重</option>
+          <option value="telegram">TG账号</option>
         </select>
         <select id="filter-value" aria-label="过滤值" disabled>
           <option value="">全部</option>
@@ -400,6 +401,13 @@
     return kind === 'height' ? heightOf(content) : weightOf(content)
   }
 
+  function hasTelegram(post) {
+    const text = [post.title, post.content].filter(item => typeof item === 'string').join('\n')
+    if (/(?:t|telegram)\.me\/\S{3,}/i.test(text))
+      return true
+    return /(?:电报|電報|telegram|飛機號|飞机号|(?:^|[^\w])TG(?=[^\w]|$))[^\n]{0,20}(?:@\s*)?[A-Za-z][A-Za-z0-9_]{3,}/i.test(text)
+  }
+
   function filterValues(kind) {
     const values = new Set()
     for (const { post } of searchable) {
@@ -419,9 +427,13 @@
         const measure = bodyMeasure(post, kind)
         if (measure) values.add(measure)
       }
+      else if (kind === 'telegram')
+        values.add(hasTelegram(post) ? '有' : '无')
     }
     if (kind === 'height' || kind === 'weight')
       return [...values].sort(compareMeasures)
+    if (kind === 'telegram')
+      return [...values].sort((left, right) => ['有', '无'].indexOf(left) - ['有', '无'].indexOf(right))
     return [...values].sort((left, right) => {
       const leftIndex = phoneRegionOrder.indexOf(left)
       const rightIndex = phoneRegionOrder.indexOf(right)
@@ -480,6 +492,8 @@
       return phoneRegion(post) === value
     if (kind === 'height' || kind === 'weight')
       return bodyMeasure(post, kind) === value
+    if (kind === 'telegram')
+      return (hasTelegram(post) ? '有' : '无') === value
     return true
   }
 
