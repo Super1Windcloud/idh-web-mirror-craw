@@ -241,6 +241,8 @@
           <option value="site">站点</option>
           <option value="place">地址</option>
           <option value="phone">手机号区域</option>
+          <option value="height">身高</option>
+          <option value="weight">体重</option>
         </select>
         <select id="filter-value" aria-label="过滤值" disabled>
           <option value="">全部</option>
@@ -358,6 +360,46 @@
     return ''
   }
 
+  function heightOf(content) {
+    const metric = content.match(/身高[^\d\n]{0,8}1\s*米\s*(\d{2})/)
+    if (metric) {
+      const cm = 100 + Number(metric[1])
+      if (cm >= 140 && cm <= 200)
+        return cm + 'cm'
+    }
+    const decimal = content.match(/身高[^\d\n]{0,8}1\s*[.．,]\s*(\d{2})/)
+    if (decimal) {
+      const cm = Number('1' + decimal[1])
+      if (cm >= 140 && cm <= 200)
+        return cm + 'cm'
+    }
+    const plain = content.match(/身高[^\d\n]{0,8}(\d{2,3})\s*(?:cm|厘米)?/i)
+    if (!plain)
+      return ''
+    const cm = Number(plain[1])
+    return cm >= 140 && cm <= 200 ? cm + 'cm' : ''
+  }
+
+  function weightOf(content) {
+    const found = content.match(/(?:体重|體重)[^\d\n]{0,8}(\d{2,3})\s*(斤|kg|公斤)?/i)
+    if (!found)
+      return ''
+    const number = Number(found[1])
+    if (number < 35 || number > 160)
+      return ''
+    const unit = (found[2] || '').toLowerCase()
+    if (unit === 'kg' || unit === '公斤')
+      return number + 'kg'
+    if (unit === '斤' || number >= 70)
+      return number + '斤'
+    return number + 'kg'
+  }
+
+  function bodyMeasure(post, kind) {
+    const content = typeof post.content === 'string' ? post.content : ''
+    return kind === 'height' ? heightOf(content) : weightOf(content)
+  }
+
   function filterValues(kind) {
     const values = new Set()
     for (const { post } of searchable) {
@@ -373,7 +415,13 @@
         const region = phoneRegion(post)
         if (region) values.add(region)
       }
+      else if (kind === 'height' || kind === 'weight') {
+        const measure = bodyMeasure(post, kind)
+        if (measure) values.add(measure)
+      }
     }
+    if (kind === 'height' || kind === 'weight')
+      return [...values].sort(compareMeasures)
     return [...values].sort((left, right) => {
       const leftIndex = phoneRegionOrder.indexOf(left)
       const rightIndex = phoneRegionOrder.indexOf(right)
@@ -381,6 +429,22 @@
         return (leftIndex === -1 ? phoneRegionOrder.length : leftIndex) - (rightIndex === -1 ? phoneRegionOrder.length : rightIndex)
       return left.localeCompare(right, 'zh-CN')
     })
+  }
+
+  function compareMeasures(left, right) {
+    const unitOrder = { kg: 0, '斤': 1, cm: 0 }
+    const parse = (value) => {
+      const match = /^(\d+)(cm|kg|斤)$/.exec(value)
+      return match ? { number: Number(match[1]), unit: match[2] } : null
+    }
+    const a = parse(left)
+    const b = parse(right)
+    if (!a || !b)
+      return left.localeCompare(right, 'zh-CN')
+    const unitDiff = (unitOrder[a.unit] ?? 9) - (unitOrder[b.unit] ?? 9)
+    if (unitDiff)
+      return unitDiff
+    return a.number - b.number
   }
 
   function renderFilterValues() {
@@ -414,6 +478,8 @@
       return Array.isArray(post.places) && post.places.includes(value)
     if (kind === 'phone')
       return phoneRegion(post) === value
+    if (kind === 'height' || kind === 'weight')
+      return bodyMeasure(post, kind) === value
     return true
   }
 
