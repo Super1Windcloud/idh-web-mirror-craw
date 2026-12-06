@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
+import { archiveBuilderStamp } from './archive-builder-stamp.ts'
 import { comparePostImages, type CrawlOptions, type PostImageRecord, postTags, SiteCrawler, writeMergedPostImages } from './crawler.ts'
 import { deletedPostKey, readDeletedPostKeys, recordDeletedPosts } from './deleted-posts.ts'
 import { archiveRootFor } from './incremental.ts'
@@ -130,6 +131,7 @@ async function archiveFields(outDir: string, post: PostImageRecord): Promise<{ t
 }
 
 async function writeArchiveFiles(posts: PostImageRecord[], outDir: string, log: (message: string) => void): Promise<void> {
+  archiveBuilderStamp.assertCurrent()
   const template = await fs.readFile(new URL('./archive-template.html', import.meta.url), 'utf8')
   if (!template.includes(POST_DATA_SLOT))
     throw new Error('Archive template is missing the post data slot')
@@ -151,6 +153,7 @@ async function writeArchiveFiles(posts: PostImageRecord[], outDir: string, log: 
 }
 
 export async function rebuildArchiveIndex(outDir: string): Promise<number> {
+  archiveBuilderStamp.assertCurrent()
   const root = path.resolve(outDir)
   const merged = await fs.readFile(path.join(root, 'posts-merged.jsonl'), 'utf8')
   const posts: PostImageRecord[] = []
@@ -514,6 +517,7 @@ async function pruneManifest(outDir: string, site: string, removedIds: Set<numbe
 }
 
 export async function deleteArchivePosts(outDir: string, sources: ArchiveSource[]): Promise<ArchiveSource[]> {
+  archiveBuilderStamp.assertCurrent()
   const requested = parseSources(sources)
   if (requested.size === 0)
     return []

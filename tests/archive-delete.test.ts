@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { expect, test } from 'vitest'
+import { archiveBuilderStamp, ArchiveBuilderStaleError } from '../src/archive-builder-stamp.ts'
 import { deleteArchivePosts } from '../src/archive.ts'
 import { readDeletedPostKeys, recordDeletedPosts } from '../src/deleted-posts.ts'
 
@@ -60,6 +61,27 @@ test('deleteArchivePosts removes the source record, detail, private image, and p
     expect(again.trim().split(/\r?\n/)).toHaveLength(1)
   }
   finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('deleteArchivePosts refuses to rewrite when builder source changed after startup', async () => {
+  const root = await fixture()
+  const mergedPath = path.join(root, 'posts-merged.jsonl')
+  const indexPath = path.join(root, 'index.html')
+  const mergedBefore = await fs.readFile(mergedPath, 'utf8')
+  const indexBefore = await fs.readFile(indexPath, 'utf8')
+  const original = archiveBuilderStamp.read
+  archiveBuilderStamp.read = () => 'changed-after-startup'
+  try {
+    await expect(deleteArchivePosts(root, [{ site: 'idh166.com', id: 1 }])).rejects.toBeInstanceOf(ArchiveBuilderStaleError)
+    expect(await fs.readFile(mergedPath, 'utf8')).toBe(mergedBefore)
+    expect(await fs.readFile(indexPath, 'utf8')).toBe(indexBefore)
+    await expect(fs.access(path.join(root, 'deleted-posts.jsonl'))).rejects.toThrow()
+    await expect(fs.access(path.join(root, 'idh166.com', 'api', 'posts', 'post_1.json'))).resolves.toBeUndefined()
+  }
+  finally {
+    archiveBuilderStamp.read = original
     await fs.rm(root, { recursive: true, force: true })
   }
 })

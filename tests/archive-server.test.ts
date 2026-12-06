@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { expect, test } from 'vitest'
+import { archiveBuilderStamp } from '../src/archive-builder-stamp.ts'
 import { startArchiveServer } from '../src/archive-server.ts'
 
 function sleep(ms: number): Promise<void> {
@@ -22,6 +23,33 @@ async function readUntil(body: ReadableStream<Uint8Array> | null, needle: string
   }
   return text
 }
+
+test('delete reports stale builder code and leaves the archive unchanged', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-server-stale-'))
+  const indexPath = path.join(root, 'index.html')
+  const mergedPath = path.join(root, 'posts-merged.jsonl')
+  await fs.writeFile(indexPath, '<html>keep</html>')
+  await fs.writeFile(mergedPath, '{"site":"idh166.com","id":1}\n')
+  const original = archiveBuilderStamp.read
+  archiveBuilderStamp.read = () => 'changed-after-startup'
+  const server = await startArchiveServer(root)
+  try {
+    const response = await fetch(`${server.url}/archive/delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sources: [{ site: 'idh166.com', id: 1 }] }),
+    })
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ code: 'stale-builder' })
+    expect(await fs.readFile(indexPath, 'utf8')).toBe('<html>keep</html>')
+    expect(await fs.readFile(mergedPath, 'utf8')).toBe('{"site":"idh166.com","id":1}\n')
+  }
+  finally {
+    archiveBuilderStamp.read = original
+    await server.close()
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
 
 test('index.html reloads when the file changes and other files stay untouched', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-server-'))

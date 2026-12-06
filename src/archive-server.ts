@@ -2,6 +2,7 @@ import { createReadStream, watch, type FSWatcher } from 'node:fs'
 import http from 'node:http'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { ArchiveBuilderStaleError } from './archive-builder-stamp.ts'
 import { deleteArchivePosts, type ArchiveSource } from './archive.ts'
 
 const RELOAD_SCRIPT = `<script>
@@ -234,8 +235,10 @@ export async function startArchiveServer(root: string, port = 0): Promise<Runnin
     }
     catch (error) {
       const message = error instanceof Error ? error.message : 'archive request failed'
-      if (!response.headersSent)
-        sendJson(response, 400, { error: message })
+      if (!response.headersSent) {
+        const stale = error instanceof ArchiveBuilderStaleError
+        sendJson(response, stale ? 409 : 400, stale ? { error: message, code: 'stale-builder' } : { error: message })
+      }
       else
         response.destroy()
     }

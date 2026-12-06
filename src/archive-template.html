@@ -837,14 +837,25 @@
     }
     setBusy(true, list.length === 1 ? '正在删除…' : '正在删除 ' + pack(list.length) + ' 篇…')
     let failed = false
+    let failureText = ''
     try {
       const response = await fetch('/archive/delete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sources }),
       })
-      if (!response.ok)
-        throw new Error('delete failed')
+      if (!response.ok) {
+        let detail = ''
+        try {
+          const payload = await response.json()
+          if (payload && payload.code === 'stale-builder' && typeof payload.error === 'string')
+            detail = payload.error
+        }
+        catch {
+          detail = ''
+        }
+        throw new Error(detail || 'delete failed')
+      }
       const drop = new Set(list.map(postKey))
       for (let index = archivePosts.length - 1; index >= 0; index--) {
         if (drop.has(postKey(archivePosts[index])))
@@ -855,14 +866,15 @@
         selected.delete(postKey(post))
       refreshShown(false)
     }
-    catch {
+    catch (error) {
       failed = true
+      failureText = error && error.message && error.message !== 'delete failed' ? error.message : ''
     }
     finally {
       setBusy(false)
     }
     if (failed)
-      await askDialog({ title: '没有删除', text: '数据源没有删除，帖子仍保留。请先运行 npm run archive:serve，再用它打开的页面删除。', confirmLabel: '知道了' })
+      await askDialog({ title: '没有删除', text: failureText || '数据源没有删除，帖子仍保留。请先运行 npm run archive:serve，再用它打开的页面删除。', confirmLabel: '知道了' })
   }
 
   function fill() {
