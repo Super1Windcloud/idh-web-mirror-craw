@@ -41,7 +41,7 @@ crawl-posts *args:
 archive *args:
     npm run archive -- {{args}}
 
-# 在 127.0.0.1 提供离线归档，默认目录 data/authenticated，端口 ARCHIVE_PORT（4173）
+# 在 127.0.0.1 提供离线归档，默认目录 data/authenticated，端口 ARCHIVE_PORT（33333）
 server *args:
     npm run server -- {{args}}
 

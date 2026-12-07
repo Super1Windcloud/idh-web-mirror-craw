@@ -29,7 +29,7 @@
     "crawl:incremental": "node src/cli.ts --incremental --out data",
     "crawl:posts": "node src/cli.ts --posts-only --refresh",
     "archive": "node src/cli.ts --archive --refresh",
-    "server": "node --watch --watch-path src/archive-template.html src/archive-server.ts",
+    "server": "node src/archive-server-watch.ts",
     "crawl:firecrawl": "node --env-file-if-exists=.env src/cli.ts --firecrawl",
     "stats": "node src/summarize.ts",
     "typecheck": "tsc --noEmit",

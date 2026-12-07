@@ -270,7 +270,7 @@ export async function startArchiveServer(root: string, port = 0): Promise<Runnin
 
 async function main(): Promise<void> {
   const root = archiveRoot()
-  const port = Number(process.env.ARCHIVE_PORT ?? 4173)
+  const port = Number(process.env.ARCHIVE_PORT ?? 33333)
   const server = await startArchiveServer(root, port)
   console.log(`archive ${server.url}`)
 }
