@@ -25,6 +25,10 @@ test *args:
 login *sites:
     npm run login -- {{sites}}
 
+# 请求 user/userInfo，校验 IDH166_AUTH_TOKEN 与 YQ141_AUTH_TOKEN 是否仍可用
+check-tokens:
+    npm run check-tokens
+
 # 全量抓取列表、详情、评论和媒体到 CRAWL_OUT_DIR（默认 data），重复执行续爬
 crawl *args:
     npm run crawl -- {{args}}

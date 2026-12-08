@@ -25,6 +25,7 @@
     "dev": "tsdown --watch",
     "test": "vitest",
     "login": "node src/login.ts",
+    "check-tokens": "node src/check-tokens.ts",
     "crawl": "node src/cli.ts",
     "crawl:incremental": "node src/cli.ts --incremental --out data",
     "crawl:posts": "node src/cli.ts --posts-only --refresh",

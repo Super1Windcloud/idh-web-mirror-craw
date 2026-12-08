@@ -11,8 +11,15 @@ const sites = new Map([
   ['yq141.com', 'YQ141'],
 ])
 
+export function siteAuthEntries(): Array<{ site: string, envKey: string, token: string | undefined }> {
+  return [...sites].map(([site, prefix]) => {
+    const token = process.env[`${prefix}_AUTH_TOKEN`]?.trim()
+    return { site, envKey: `${prefix}_AUTH_TOKEN`, token: token || undefined }
+  })
+}
+
 export function configuredSiteTokens(): Map<string, string | undefined> {
-  return new Map([...sites].map(([site, prefix]) => [site, process.env[`${prefix}_AUTH_TOKEN`]?.trim()]))
+  return new Map(siteAuthEntries().map(entry => [entry.site, entry.token]))
 }
 
 export function hasSiteLogin(site: string): boolean {
