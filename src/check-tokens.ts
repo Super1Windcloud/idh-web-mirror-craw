@@ -56,7 +56,7 @@ export async function checkAuthToken(input: {
   }
 }
 
-function jwtExpiry(token: string): string | undefined {
+export function tokenExpiresAtMs(token: string): number | undefined {
   const payload = token.split('.')[1]
   if (!payload || token.split('.').length < 3)
     return undefined
@@ -64,21 +64,28 @@ function jwtExpiry(token: string): string | undefined {
     const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as { exp?: unknown }
     if (typeof claims.exp !== 'number' || !Number.isFinite(claims.exp))
       return undefined
-    const when = new Date(claims.exp * 1000)
-    const time = new Intl.DateTimeFormat('zh-CN', {
-      timeZone: 'Asia/Shanghai',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hourCycle: 'h23',
-    }).format(when)
-    return when.getTime() <= Date.now() ? `JWT 已于 ${time} 到期` : `JWT 到期 ${time}`
+    return claims.exp * 1000
   }
   catch {
     return undefined
   }
+}
+
+function jwtExpiry(token: string): string | undefined {
+  const expiresAt = tokenExpiresAtMs(token)
+  if (expiresAt === undefined)
+    return undefined
+  const when = new Date(expiresAt)
+  const time = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(when)
+  return expiresAt <= Date.now() ? `JWT 已于 ${time} 到期` : `JWT 到期 ${time}`
 }
 
 function redact(message: string, token: string): string {

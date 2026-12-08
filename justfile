@@ -29,6 +29,10 @@ login *sites:
 check-tokens:
     npm run check-tokens
 
+# 每 10 分钟检查一次；到期前 30 分钟重新登录并写回 .env。验证码需要在这个终端输入
+refresh-tokens *args:
+    npm run refresh-tokens -- {{args}}
+
 # 全量抓取列表、详情、评论和媒体到 CRAWL_OUT_DIR（默认 data），重复执行续爬
 crawl *args:
     npm run crawl -- {{args}}
