@@ -6,6 +6,7 @@ import { archiveBuilderStamp } from './archive-builder-stamp.ts'
 import { comparePostImages, type CrawlOptions, type PostImageRecord, postTags, SiteCrawler, writeMergedPostImages } from './crawler.ts'
 import { deletedPostKey, readDeletedPostKeys, recordDeletedPosts } from './deleted-posts.ts'
 import { archiveRootFor } from './incremental.ts'
+import { readRefreshPostKeys, removeRefreshPostKeys } from './post-list-change.ts'
 import { hasSiteLogin, loginSites } from './login.ts'
 import { SiteAuthError } from './native-crawler.ts'
 
@@ -393,15 +394,25 @@ export async function publishIncrementalArchive(sites: string[], options: CrawlO
       // ignore a truncated trailing line
     }
   }
+  const refreshKeys = await readRefreshPostKeys(archiveRoot)
   const kept = existing.filter(post => !deleted.has(deletedPostKey(post.site, post.id)))
   const known = new Set(kept.map(post => deletedPostKey(post.site, post.id)))
   const added: PostImageRecord[] = []
+  const replaced = new Map<string, PostImageRecord | undefined>()
   for (const site of new Set(sites.map(value => value.toLowerCase()))) {
     const posts = await loadSitePosts(options.outDir, archiveRoot, site)
     for (const post of posts.values()) {
-      if (typeof post.id !== 'number' || known.has(deletedPostKey(site, post.id)) || deleted.has(deletedPostKey(site, post.id)))
+      if (typeof post.id !== 'number')
         continue
-      const record = await postRecord(archiveRoot, options.outDir, site, post)
+      const key = deletedPostKey(site, post.id)
+      if (deleted.has(key))
+        continue
+      const record = refreshKeys.has(key) || !known.has(key) ? await postRecord(archiveRoot, options.outDir, site, post) : null
+      if (known.has(key)) {
+        if (refreshKeys.has(key))
+          replaced.set(key, record ?? undefined)
+        continue
+      }
       if (!record)
         continue
       for (const root of hostRoots(options.outDir, archiveRoot, site)) {
@@ -410,15 +421,33 @@ export async function publishIncrementalArchive(sites: string[], options: CrawlO
           path.join(archiveRoot, site, 'api', 'posts', `post_${record.id}.json`),
         )
       }
-      known.add(deletedPostKey(site, post.id))
+      known.add(key)
       added.push(record)
     }
   }
-  if (added.length === 0 && kept.length === existing.length) {
+  const applied = new Set<string>()
+  const keptCurrent: PostImageRecord[] = []
+  for (const post of kept) {
+    const key = deletedPostKey(post.site, post.id)
+    if (!replaced.has(key)) {
+      keptCurrent.push(post)
+      continue
+    }
+    applied.add(key)
+    const next = replaced.get(key)
+    if (next)
+      keptCurrent.push(next)
+  }
+  for (const key of refreshKeys) {
+    if (deleted.has(key))
+      applied.add(key)
+  }
+  if (added.length === 0 && applied.size === 0 && kept.length === existing.length) {
     options.log(`archive unchanged -> ${path.join(archiveRoot, 'index.html')}`)
     return
   }
-  await writeArchiveFiles([...kept, ...added], archiveRoot, options.log)
+  await writeArchiveFiles([...keptCurrent, ...added], archiveRoot, options.log)
+  await removeRefreshPostKeys(archiveRoot, applied)
 }
 
 export interface ArchiveSource {

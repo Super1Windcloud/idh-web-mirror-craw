@@ -239,7 +239,7 @@
 <main class="container" id="main">
   <div class="filters">
     <label for="search">搜索帖子
-      <input type="search" id="search" placeholder="标题、正文或帖子 ID" autocomplete="off">
+      <input type="search" id="search" placeholder="称呼、正文、圈子或帖子 ID" autocomplete="off">
     </label>
     <label>自定义过滤
       <span class="filter-fields">
@@ -342,10 +342,33 @@
     return post.sources.map(sourceKey).join('|')
   }
 
+  function tagList(post) {
+    return (Array.isArray(post.tags) ? post.tags : []).filter(tag => typeof tag === 'string' && tag.trim()).map(tag => tag.trim())
+  }
+
+  function placeList(post) {
+    return (Array.isArray(post.places) ? post.places : []).filter(place => typeof place === 'string' && place.trim()).map(place => place.trim())
+  }
+
+  function isMeasuredTag(tag) {
+    return tag.startsWith('家用 ') || tag.startsWith('服務 ') || tag.startsWith('聯繫 ') || /^\d+歲$/.test(tag)
+  }
+
+  function postName(post) {
+    for (const tag of tagList(post)) {
+      if (!isMeasuredTag(tag))
+        return tag
+    }
+    const title = typeof post.title === 'string' ? post.title.trim() : ''
+    if (title && title.toLowerCase() !== 'title')
+      return title
+    return ''
+  }
+
   function remember(post) {
     return {
       post,
-      text: [post.title, post.content, ...(Array.isArray(post.tags) ? post.tags : []), ...post.sources.flatMap(source => [source.id, postUrl(source)])].join('\n').toLocaleLowerCase(),
+      text: [postName(post), ...placeList(post), post.content, ...tagList(post), ...post.sources.flatMap(source => [source.id, postUrl(source)])].join('\n').toLocaleLowerCase(),
     }
   }
 
@@ -693,9 +716,11 @@
     bar.append(choice, remove)
     body.append(bar)
     const sources = post.sources.map(source => source.site + ' #' + source.id).join(' / ')
-    const meta = [sources, post.createTime].filter(Boolean)
+    const places = placeList(post)
+    const meta = [sources, places.join(' / '), post.createTime].filter(Boolean)
     body.append(element('p', meta.join(' · '), 'meta'))
-    body.append(element('h2', post.title || '无标题'))
+    const name = postName(post)
+    body.append(element('h2', name || '无标题'))
     const links = element('div', '', 'original')
     for (const source of post.sources) {
       const url = postUrl(source)
@@ -710,8 +735,8 @@
     if (links.childElementCount)
       body.append(links)
     const tags = element('div', '', 'tags')
-    for (const tag of Array.isArray(post.tags) ? post.tags : []) {
-      if (typeof tag !== 'string' || !tag.trim())
+    for (const tag of tagList(post)) {
+      if (tag === name)
         continue
       const dial = phoneDigits(tag)
       if (!dial) {

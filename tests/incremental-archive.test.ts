@@ -89,6 +89,17 @@ test('publishIncrementalArchive adds new posts to index.html and leaves existing
     await publishIncrementalArchive(['idh166.com'], options)
     expect(await fs.readFile(path.join(archive, 'posts-merged.jsonl'), 'utf8')).toBe(mergedAgain)
     expect(await fs.readFile(path.join(archive, 'index.html'), 'utf8')).toBe(htmlAgain)
+
+    await fs.writeFile(existingDetail, JSON.stringify({
+      result: { id: 2, title: 'kept', content: 'rewritten body', createTime: '2026-12-08 12:00:00', media: ['/api/resource/image/new.jpg'], status: 0, isPrivate: 0 },
+    }))
+    await fs.writeFile(path.join(archive, 'refresh-posts.jsonl'), `${JSON.stringify({ site: 'idh166.com', id: 2 })}\n`)
+    await publishIncrementalArchive(['idh166.com'], options)
+    const refreshed = await fs.readFile(path.join(archive, 'posts-merged.jsonl'), 'utf8')
+    expect(refreshed).toContain('rewritten body')
+    expect(refreshed).not.toContain('kept body')
+    expect(await fs.readFile(path.join(archive, 'index.html'), 'utf8')).toContain('rewritten body')
+    await expect(fs.access(path.join(archive, 'refresh-posts.jsonl'))).rejects.toThrow()
   }
   finally {
     await fs.rm(root, { recursive: true, force: true })

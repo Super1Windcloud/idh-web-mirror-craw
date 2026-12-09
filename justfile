@@ -41,7 +41,7 @@ refresh-tokens *args:
 crawl *args:
     npm run crawl -- {{args}}
 
-# 只补 data 中没有的帖子，并更新归档 index.html；不覆盖、不删除已有文件
+# 只补没有的帖子；编号还在但正文或图片变了则重抓该篇并更新归档。不改列表缓存，不恢复已删除帖
 crawl-incremental *args:
     npm run crawl:incremental -- {{args}}
 

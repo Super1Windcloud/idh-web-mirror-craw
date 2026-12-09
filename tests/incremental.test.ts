@@ -72,6 +72,69 @@ test('incremental crawl prints listed posts that already have a local deletion r
   }
 })
 
+test('incremental crawl refetches a local post when listed content changed', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'incremental-changed-'))
+  const detailDir = path.join(root, 'idh166.com', 'api', 'posts')
+  const urls: string[] = []
+  const logs: string[] = []
+  vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input : input.url)
+    urls.push(`${url.pathname}${url.search}`)
+    const page = url.searchParams.get('page')
+    let body: unknown = { code: 0, result: {} }
+    if (url.pathname.endsWith('/topic/classList') || url.pathname.endsWith('/topic/hot'))
+      body = { code: 0, result: [] }
+    else if (url.pathname.endsWith('/post/lastPostNew')) {
+      body = {
+        code: 0,
+        result: {
+          data: page === '1'
+            ? [
+                { id: 5, content: 'deleted-new' },
+                { id: 6, content: 'same' },
+                { id: 7, content: 'new-body', media: ['/api/resource/image/new.jpg'] },
+              ]
+            : [],
+        },
+      }
+    }
+    else if (url.pathname.endsWith('/post/detail'))
+      body = { code: 0, result: { id: Number(url.searchParams.get('id')), title: 'title', content: 'new-body', media: ['/api/resource/image/new.jpg'], status: 0, isPrivate: 0 } }
+    else if (url.pathname.endsWith('/comment/list'))
+      body = { code: 0, result: { data: [] } }
+    return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
+  })
+  try {
+    await fs.mkdir(detailDir, { recursive: true })
+    await fs.writeFile(path.join(detailDir, 'post_6.json'), JSON.stringify({ result: { id: 6, content: 'same', media: [] } }))
+    await fs.writeFile(path.join(detailDir, 'post_7.json'), JSON.stringify({ result: { id: 7, content: 'old-body', media: ['/api/resource/image/old.jpg'] } }))
+    await fs.writeFile(path.join(root, 'deleted-posts.jsonl'), `${JSON.stringify({ site: 'idh166.com', id: 5, deletedAt: '2026-12-04T00:00:00.000Z' })}\n`)
+    const crawler = new SiteCrawler('idh166.com', {
+      ...DEFAULT_OPTIONS,
+      outDir: root,
+      incremental: true,
+      downloadMedia: false,
+      minIntervalMs: 0,
+      concurrency: 1,
+      maxListPages: 5,
+      log: message => logs.push(message),
+    })
+    await crawler.run()
+    expect(logs).toContain('[idh166.com] 帖子 5 在本地删除记录中，已跳过')
+    expect(logs).toContain('[idh166.com] 帖子 7 内容已变化（content、media），重新抓取')
+    expect(logs.join('\n')).not.toContain('帖子 6 内容已变化')
+    expect(urls.some(url => url.includes('/post/detail') && url.includes('id=5'))).toBe(false)
+    expect(urls.some(url => url.includes('/post/detail') && url.includes('id=6'))).toBe(false)
+    expect(urls.some(url => url.includes('/post/detail') && url.includes('id=7'))).toBe(true)
+    expect(await fs.readFile(path.join(detailDir, 'post_7.json'), 'utf8')).toContain('new-body')
+    expect(await fs.readFile(path.join(detailDir, 'post_6.json'), 'utf8')).toContain('same')
+    expect(await fs.readFile(path.join(root, 'refresh-posts.jsonl'), 'utf8')).toContain('"id":7')
+  }
+  finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
 test('writeIfAbsent creates a missing file and leaves an existing file unchanged', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'incremental-write-'))
   try {

@@ -1,8 +1,9 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { deletedPostKey, readDeletedPostKeys } from './deleted-posts.ts'
-import { findLocalPostIds, incrementalSiteDir, writeIfAbsent } from './incremental.ts'
-import type { LastPostNewResponse } from './last-post-new.ts'
+import { archiveRootFor, findLocalPostIds, incrementalSiteDir, writeIfAbsent } from './incremental.ts'
+import type { LastPostNewItem, LastPostNewResponse } from './last-post-new.ts'
+import { appendRefreshPost, changedListFields, savedPostResult } from './post-list-change.ts'
 import type { PostDetail, PostDetailResponse, PostDetailUser } from './post-detail.ts'
 import { FirecrawlAccountError, FirecrawlCrawler } from './firecrawl-crawler.ts'
 import { NativeCrawler, type RequestOptions, SiteAuthError } from './native-crawler.ts'
@@ -220,6 +221,7 @@ export class SiteCrawler {
   private readonly postIdsDone = new Set<number>()
   private readonly deletedIds = new Set<number>()
   private readonly localPostIds = new Set<number>()
+  private readonly listedPosts = new Map<number, LastPostNewItem>()
   private readonly commentIdsDone = new Set<string>()
   private readonly users = new Map<number, Record<string, unknown>>()
   private readonly mediaTasks: MediaItem[] = []
@@ -273,6 +275,7 @@ export class SiteCrawler {
       await this.crawlVideoList()
 
     const ids: number[] = []
+    const refreshIds = new Set<number>()
     let skippedDeleted = 0
     let skippedLocal = 0
     for (const id of this.postIds) {
@@ -282,6 +285,17 @@ export class SiteCrawler {
           this.log(`[${this.host}] 帖子 ${id} 在本地删除记录中，已跳过`)
         continue
       }
+      if (this.opts.incremental && this.localPostIds.has(id)) {
+        const live = this.listedPosts.get(id)
+        const saved = live ? await this.savedListPost(id) : null
+        const changed = live && saved ? changedListFields(live, saved) : []
+        if (changed.length > 0) {
+          refreshIds.add(id)
+          this.log(`[${this.host}] 帖子 ${id} 内容已变化（${changed.join('、')}），重新抓取`)
+          ids.push(id)
+          continue
+        }
+      }
       if (this.localPostIds.has(id) || this.postIdsDone.has(id)) {
         skippedLocal++
         continue
@@ -289,10 +303,10 @@ export class SiteCrawler {
       ids.push(id)
     }
     const limited = this.opts.maxPosts > 0 ? ids.slice(0, this.opts.maxPosts) : ids
-    this.log(`[${this.host}] posts to fetch: ${limited.length} (already done: ${this.postIdsDone.size}, local: ${skippedLocal}, deleted: ${skippedDeleted})`)
+    this.log(`[${this.host}] posts to fetch: ${limited.length} (already done: ${this.postIdsDone.size}, unchanged: ${skippedLocal}, changed: ${refreshIds.size}, deleted: ${skippedDeleted})`)
 
     await this.mapLimit(limited, this.opts.concurrency, async (id) => {
-      await this.crawlPost(id)
+      await this.crawlPost(id, refreshIds.has(id))
     })
 
     if (this.opts.downloadMedia)
@@ -591,8 +605,11 @@ export class SiteCrawler {
         break
       }
       const data = res.result?.data ?? []
-      for (const post of data)
+      for (const post of data) {
         add(post)
+        if (typeof post.id === 'number')
+          this.listedPosts.set(post.id, post)
+      }
       if (data.length === 0) {
         emptyStreak++
         if (emptyStreak >= 2)
@@ -691,13 +708,34 @@ export class SiteCrawler {
     }
   }
 
-  private async crawlPost(id: number): Promise<void> {
-    if (this.deletedIds.has(id) || this.localPostIds.has(id) || this.postIdsDone.has(id))
+  private async savedListPost(id: number): Promise<Record<string, unknown> | null> {
+    try {
+      const text = await fs.readFile(path.join(this.apiDir, 'posts', `post_${id}.json`), 'utf8')
+      return savedPostResult(JSON.parse(text))
+    }
+    catch {
+      return null
+    }
+  }
+
+  private async crawlPost(id: number, replaceDetail = false): Promise<void> {
+    if (this.deletedIds.has(id) || this.postIdsDone.has(id))
+      return
+    if (!replaceDetail && this.localPostIds.has(id))
       return
     const file = path.join(this.apiDir, 'posts', `post_${id}.json`)
     let res: PostDetailResponse
     try {
-      res = await this.cachedJson(file, () => this.http.getJson<PostDetailResponse>('post/detail', { id }))
+      if (replaceDetail) {
+        res = await this.http.getJson<PostDetailResponse>('post/detail', { id })
+        if (res.code !== 0 || !res.result)
+          throw new Error(`code=${res.code} ${res.msg ?? ''}`)
+        await fs.mkdir(path.dirname(file), { recursive: true })
+        await fs.writeFile(file, `${JSON.stringify(res, null, 1)}\n`)
+      }
+      else {
+        res = await this.cachedJson(file, () => this.http.getJson<PostDetailResponse>('post/detail', { id }))
+      }
     }
     catch (error) {
       this.stats.postsFailed++
@@ -713,17 +751,23 @@ export class SiteCrawler {
     if (post.userInfo)
       this.collectUser(post.userInfo, 'post')
     this.enqueuePostMedia(post)
-    try {
-      await this.crawlComments(id)
+    if (replaceDetail) {
+      await appendRefreshPost(archiveRootFor(this.opts.outDir), this.host, id)
     }
-    catch (error) {
-      this.stats.postsFailed++
-      this.recordFailure('post-comments', id, error)
-      return
+    else {
+      try {
+        await this.crawlComments(id)
+      }
+      catch (error) {
+        this.stats.postsFailed++
+        this.recordFailure('post-comments', id, error)
+        return
+      }
     }
     this.postIdsDone.add(id)
     this.stats.posts++
-    await this.postsFile.append(post)
+    if (!replaceDetail)
+      await this.postsFile.append(post)
     if (this.stats.posts % 25 === 0)
       this.log(`[${this.host}] posts: ${this.stats.posts}/${this.postIds.size}, comments: ${this.stats.comments}, media: ${this.stats.mediaDiscovered}`)
   }
