@@ -3,6 +3,7 @@ import path from 'node:path'
 import { deletedPostKey, readDeletedPostKeys } from './deleted-posts.ts'
 import { findLocalPostIds, incrementalSiteDir, writeIfAbsent } from './incremental.ts'
 import type { LastPostNewResponse } from './last-post-new.ts'
+import type { PostDetail, PostDetailResponse, PostDetailUser } from './post-detail.ts'
 import { FirecrawlAccountError, FirecrawlCrawler } from './firecrawl-crawler.ts'
 import { NativeCrawler, type RequestOptions, SiteAuthError } from './native-crawler.ts'
 
@@ -96,25 +97,6 @@ interface Paged<T> {
   last_page?: number
   per_page?: number
   current_page?: number
-}
-
-interface PostRecord {
-  id: number
-  uid: number
-  topicId: number
-  content?: string
-  media?: string[]
-  video?: string[]
-  avatar?: string[]
-  userInfo?: { uid?: number; username?: string; avatar?: string; intro?: string; vip?: number; level?: number; gender?: number }
-  name?: string
-  age?: string | number
-  household?: string | number
-  service?: string
-  phone?: string
-  discussName?: string
-  topicInfo?: { id?: number; topicName?: string; coverImage?: string; bgImage?: string }
-  [key: string]: unknown
 }
 
 interface CommentRecord {
@@ -364,7 +346,7 @@ export class SiteCrawler {
       throw new Error(`[${this.host}] post discovery incomplete: ${this.failures[0].message}`)
     }
 
-    const previous = await readJsonl<PostRecord>(path.join(this.baseDir, 'posts.jsonl'))
+    const previous = await readJsonl<PostDetail>(path.join(this.baseDir, 'posts.jsonl'))
     const saved = new Map(previous.map(post => [post.id, post]))
     const detailDir = path.join(this.apiDir, 'posts')
     const detailFiles = await fs.readdir(detailDir).catch((error) => {
@@ -391,7 +373,7 @@ export class SiteCrawler {
       if (!post) {
         try {
           const file = path.join(detailDir, `post_${id}.json`)
-          const response = await this.cachedJson<ApiResponse<PostRecord>>(file, () => this.http.getJson('post/detail', { id }), !listed)
+          const response = await this.cachedJson<PostDetailResponse>(file, () => this.http.getJson<PostDetailResponse>('post/detail', { id }), !listed)
           if (response.code !== 0 || response.result?.id !== id)
             throw new Error(`code=${response.code} ${response.msg ?? ''}`)
           post = response.result
@@ -449,7 +431,7 @@ export class SiteCrawler {
   }
 
   private async loadState(): Promise<void> {
-    const posts = await readJsonl<PostRecord>(path.join(this.baseDir, 'posts.jsonl'))
+    const posts = await readJsonl<PostDetail>(path.join(this.baseDir, 'posts.jsonl'))
     for (const post of posts) {
       if (typeof post.id === 'number' && this.deletedIds.has(post.id))
         continue
@@ -627,7 +609,7 @@ export class SiteCrawler {
       let empty = 0
       for (let page = 1; page <= this.opts.maxListPages; page++) {
         const file = path.join(this.apiDir, `list_topic_${topic.id}_p${page}.json`)
-        let res: ApiResponse<Paged<PostRecord>>
+        let res: ApiResponse<Paged<{ id: number }>>
         try {
           res = await this.cachedJson(file, () => this.http.postJson('post/getListByTopicId', {
             topicId: topic.id,
@@ -654,7 +636,7 @@ export class SiteCrawler {
     }
 
     try {
-      const hot = await this.cachedJson<{ hotPost?: PostRecord[] }>(path.join(this.apiDir, 'post_hotPost.json'), () =>
+      const hot = await this.cachedJson<{ hotPost?: Array<{ id: number }> }>(path.join(this.apiDir, 'post_hotPost.json'), () =>
         this.http.getJson('post/hotPost', { page: 1 }), false, this.opts.incremental)
       for (const post of hot.hotPost ?? [])
         add(post)
@@ -713,9 +695,9 @@ export class SiteCrawler {
     if (this.deletedIds.has(id) || this.localPostIds.has(id) || this.postIdsDone.has(id))
       return
     const file = path.join(this.apiDir, 'posts', `post_${id}.json`)
-    let res: ApiResponse<PostRecord>
+    let res: PostDetailResponse
     try {
-      res = await this.cachedJson(file, () => this.http.getJson('post/detail', { id }))
+      res = await this.cachedJson(file, () => this.http.getJson<PostDetailResponse>('post/detail', { id }))
     }
     catch (error) {
       this.stats.postsFailed++
@@ -778,7 +760,7 @@ export class SiteCrawler {
     }
   }
 
-  private collectUser(info: NonNullable<PostRecord['userInfo']>, source: string): void {
+  private collectUser(info: PostDetailUser | NonNullable<CommentRecord['userInfo']>, source: string): void {
     const uid = Number(info.uid)
     if (!Number.isFinite(uid) || uid <= 0)
       return
@@ -835,7 +817,7 @@ export class SiteCrawler {
     }
   }
 
-  private enqueuePostMedia(post: PostRecord): void {
+  private enqueuePostMedia(post: PostDetail): void {
     for (const [kind, list] of [['image', post.media], ['video', post.video], ['avatar', post.avatar]] as const) {
       for (const value of list ?? []) {
         const normalized = normalizeMediaValue(value)
