@@ -16,11 +16,11 @@ test('findLocalPostIds reads archive details and merged rows without other hosts
     await fs.writeFile(path.join(root, 'idh166.com', 'api', 'posts', 'post_6.json'), '{"id":6}')
     await fs.writeFile(path.join(root, 'authenticated', 'posts-merged.jsonl'), [
       JSON.stringify({ site: 'idh166.com', id: 8 }),
-      JSON.stringify({ site: 'yq141.com', id: 9 }),
+      JSON.stringify({ site: 'yq141.com', id: 9, sources: [{ site: 'yq141.com', id: 9 }, { site: 'idh166.com', id: 10 }] }),
     ].join('\n') + '\n')
     await fs.writeFile(path.join(root, 'idh166.com', 'posts.jsonl'), `${JSON.stringify({ id: 7 })}\n`)
     const ids = await findLocalPostIds(root, 'IDH166.com')
-    expect([...ids].sort((a, b) => a - b)).toEqual([5, 6, 7, 8])
+    expect([...ids].sort((a, b) => a - b)).toEqual([5, 6, 7, 8, 10])
   }
   finally {
     await fs.rm(root, { recursive: true, force: true })

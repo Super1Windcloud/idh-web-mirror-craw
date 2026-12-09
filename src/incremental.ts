@@ -39,15 +39,18 @@ async function addPostIds(file: string, host: string, ids: Set<number>, requireS
     if (!line.trim())
       continue
     try {
-      const row = JSON.parse(line) as { site?: unknown; id?: unknown }
-      if (typeof row.id !== 'number' || !Number.isInteger(row.id) || row.id < 0)
-        continue
-      const site = typeof row.site === 'string' ? row.site.toLowerCase() : ''
-      if (requireSite && site !== host)
-        continue
-      if (!requireSite && site && site !== host)
-        continue
-      ids.add(row.id)
+      const row = JSON.parse(line) as { site?: unknown; id?: unknown; sources?: Array<{ site?: unknown; id?: unknown }> }
+      const candidates = [{ site: row.site, id: row.id }, ...(Array.isArray(row.sources) ? row.sources : [])]
+      for (const candidate of candidates) {
+        if (typeof candidate.id !== 'number' || !Number.isInteger(candidate.id) || candidate.id < 0)
+          continue
+        const site = typeof candidate.site === 'string' ? candidate.site.toLowerCase() : ''
+        if (requireSite && site !== host)
+          continue
+        if (!requireSite && site && site !== host)
+          continue
+        ids.add(candidate.id)
+      }
     }
     catch {
       // ignore a truncated trailing line

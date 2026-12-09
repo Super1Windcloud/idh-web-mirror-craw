@@ -17,6 +17,8 @@ interface ArchivePost extends Omit<PostImageRecord, 'contentKey'> {
   video?: boolean
 }
 
+type ArchiveInput = PostImageRecord & Partial<Pick<ArchivePost, 'sources' | 'places' | 'video'>>
+
 const POST_DATA_SLOT = '<!-- ARCHIVE_POSTS -->'
 
 async function crawlSite(site: string, options: CrawlOptions): Promise<PostImageRecord[]> {
@@ -46,7 +48,7 @@ async function crawlSite(site: string, options: CrawlOptions): Promise<PostImage
   }
 }
 
-async function buildArchivePosts(posts: PostImageRecord[], outDir: string): Promise<ArchivePost[]> {
+async function buildArchivePosts(posts: ArchiveInput[], outDir: string): Promise<ArchivePost[]> {
   const signatures = await Promise.all(posts.map(post => postMatchSignature(outDir, post)))
   const groups = groupIndexes(posts.map(post => post.content), undefined, signatures).map(indexes => orderByPreferredSite(indexes.map(index => posts[index]!), comparePostImages))
 
@@ -86,7 +88,7 @@ async function buildArchivePosts(posts: PostImageRecord[], outDir: string): Prom
       }
       if (!seen.has(key)) {
         seen.add(key)
-        images.push({ ...image, path: relative.split(path.sep).map(encodeURIComponent).join('/') })
+        images.push({ ...image, path: relative.split(path.sep).map(encodedPathSegment).join('/') })
       }
     }
     const tags: string[] = []
@@ -96,7 +98,7 @@ async function buildArchivePosts(posts: PostImageRecord[], outDir: string): Prom
     let video = false
     for (const post of group) {
       const fields = await archiveFields(outDir, post)
-      if (fields.video)
+      if (fields.video || post.video)
         video = true
       for (const tag of fields.tags) {
         if (seenTags.has(tag))
@@ -104,7 +106,7 @@ async function buildArchivePosts(posts: PostImageRecord[], outDir: string): Prom
         seenTags.add(tag)
         tags.push(tag)
       }
-      for (const place of fields.places) {
+      for (const place of [...fields.places, ...(post.places ?? [])]) {
         if (seenPlaces.has(place))
           continue
         seenPlaces.add(place)
@@ -112,15 +114,34 @@ async function buildArchivePosts(posts: PostImageRecord[], outDir: string): Prom
       }
     }
     const sources: ArchivePost['sources'] = []
+    const seenSources = new Set<string>()
     for (const post of group) {
       const key = post.contentKey ?? await sourceContentKey(outDir, post)
-      sources.push(key ? { site: post.site, id: post.id, contentKey: key } : { site: post.site, id: post.id })
+      const listed = post.sources?.length
+        ? post.sources
+        : [key ? { site: post.site, id: post.id, contentKey: key } : { site: post.site, id: post.id }]
+      for (const source of listed) {
+        const identity = source.contentKey ? `${source.site}#${source.id}#${source.contentKey}` : `${source.site}#${source.id}`
+        if (seenSources.has(identity))
+          continue
+        seenSources.add(identity)
+        sources.push(source.contentKey ? { site: source.site, id: source.id, contentKey: source.contentKey } : { site: source.site, id: source.id })
+      }
     }
     const rest = { ...primary }
     delete rest.contentKey
     deduplicated.push({ ...rest, images, tags, ...(places.length ? { places } : {}), ...(video ? { video: true } : {}), sources })
   }
   return deduplicated
+}
+
+function encodedPathSegment(segment: string): string {
+  try {
+    return encodeURIComponent(decodeURIComponent(segment))
+  }
+  catch {
+    return encodeURIComponent(segment)
+  }
 }
 
 function detailHasVideo(value: unknown): boolean {
@@ -187,7 +208,7 @@ async function writeArchiveFiles(posts: PostImageRecord[], outDir: string, log: 
   const temporary = `${output}.${process.pid}.part`
   try {
     await fs.writeFile(temporary, html)
-    await writeMergedPostImages(sorted, { outDir, log } as CrawlOptions)
+    await writeMergedPostImages(archivePosts, { outDir, log } as CrawlOptions)
     await fs.rename(temporary, output)
   }
   finally {
@@ -200,11 +221,11 @@ export async function rebuildArchiveIndex(outDir: string): Promise<number> {
   archiveBuilderStamp.assertCurrent()
   const root = path.resolve(outDir)
   const merged = await fs.readFile(path.join(root, 'posts-merged.jsonl'), 'utf8')
-  const posts: PostImageRecord[] = []
+  const posts: ArchiveInput[] = []
   for (const line of merged.split(/\r?\n/)) {
     if (!line.trim())
       continue
-    posts.push(JSON.parse(line) as PostImageRecord)
+    posts.push(JSON.parse(line) as ArchiveInput)
   }
   const template = await fs.readFile(new URL('./archive-template.html', import.meta.url), 'utf8')
   if (!template.includes(POST_DATA_SLOT))
@@ -212,6 +233,7 @@ export async function rebuildArchiveIndex(outDir: string): Promise<number> {
   posts.sort(comparePostImages)
   const archivePosts = await buildArchivePosts(posts, root)
   const data = JSON.stringify(archivePosts).replaceAll('<', '\\u003c')
+  await writeAtomic(path.join(root, 'posts-merged.jsonl'), archivePosts.map(post => `${JSON.stringify(post)}\n`).join(''))
   await writeAtomic(path.join(root, 'index.html'), template.replace(POST_DATA_SLOT, () => data))
   return archivePosts.length
 }
@@ -434,9 +456,16 @@ async function postRecord(archiveRoot: string, outDir: string, host: string, pos
   }
 }
 
-function mergedIdentity(post: PostImageRecord): string {
+function mergedIdentity(post: Pick<PostImageRecord, 'site' | 'id' | 'contentKey'>): string {
   const base = `${post.site.toLowerCase()}#${post.id}`
   return post.contentKey ? `${base}#${post.contentKey}` : base
+}
+
+function mergedIdentities(post: ArchiveInput): string[] {
+  const keys = new Set<string>([mergedIdentity(post)])
+  for (const source of post.sources ?? [])
+    keys.add(mergedIdentity(source))
+  return [...keys]
 }
 
 function rowIsDeleted(post: PostImageRecord, records: readonly DeletedPost[]): boolean {
@@ -465,12 +494,12 @@ export async function publishIncrementalArchive(sites: string[], options: CrawlO
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
       throw error
   }
-  const existing: PostImageRecord[] = []
+  const existing: ArchiveInput[] = []
   for (const line of mergedText.split(/\r?\n/)) {
     if (!line.trim())
       continue
     try {
-      const post = JSON.parse(line) as PostImageRecord
+      const post = JSON.parse(line) as ArchiveInput
       if (typeof post.site === 'string' && typeof post.id === 'number')
         existing.push(post)
     }
@@ -479,7 +508,7 @@ export async function publishIncrementalArchive(sites: string[], options: CrawlO
     }
   }
   const kept = existing.filter(post => !rowIsDeleted(post, deleted))
-  const present = new Set(kept.map(mergedIdentity))
+  const present = new Set(kept.flatMap(mergedIdentities))
   const added: PostImageRecord[] = []
   for (const site of new Set(sites.map(value => value.toLowerCase()))) {
     for (const version of await loadSiteVersions(options.outDir, archiveRoot, site)) {
@@ -649,19 +678,16 @@ export async function deleteArchivePosts(outDir: string, sources: ArchiveSource[
   const root = path.resolve(outDir)
   const mergedPath = path.join(root, 'posts-merged.jsonl')
   const mergedText = await fs.readFile(mergedPath, 'utf8')
-  const keptLines: string[] = []
-  const keptPosts: PostImageRecord[] = []
-  const removedPosts: PostImageRecord[] = []
+  const keptPosts: ArchiveInput[] = []
+  const removedPosts: ArchiveInput[] = []
   for (const line of mergedText.split(/\r?\n/)) {
     if (!line)
       continue
-    const post = JSON.parse(line) as PostImageRecord
+    const post = JSON.parse(line) as ArchiveInput
     if (await sourceRemoves(root, post, requested))
       removedPosts.push(post)
-    else {
-      keptLines.push(line)
+    else
       keptPosts.push(post)
-    }
   }
 
   const keptImages = new Set<string>()
@@ -711,8 +737,9 @@ export async function deleteArchivePosts(outDir: string, sources: ArchiveSource[
   const html = template.replace(POST_DATA_SLOT, () => JSON.stringify(archivePosts).replaceAll('<', '\\u003c'))
   const previousMerged = mergedText
   const htmlPath = path.join(root, 'index.html')
+  const mergedBody = archivePosts.length ? `${archivePosts.map(post => JSON.stringify(post)).join('\n')}\n` : ''
   try {
-    await writeAtomic(mergedPath, keptLines.length ? `${keptLines.join('\n')}\n` : '')
+    await writeAtomic(mergedPath, mergedBody)
     await writeAtomic(htmlPath, html)
   }
   catch (error) {

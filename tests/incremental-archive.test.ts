@@ -7,6 +7,12 @@ import type { CrawlOptions } from '../src/crawler.ts'
 import { incrementalSiteDir } from '../src/incremental.ts'
 import { contentKey } from '../src/post-list-change.ts'
 
+function embeddedPosts(html: string): unknown {
+  const marker = 'id="post-data">'
+  const open = html.indexOf(marker)
+  return JSON.parse(html.slice(open + marker.length, html.indexOf('</script>', open)))
+}
+
 test('incremental crawl writes into the existing archive directory', () => {
   const root = path.join(os.tmpdir(), 'incremental-site-dir')
   expect(incrementalSiteDir(root, 'idh166.com', false)).toBe(path.resolve(root, 'idh166.com'))
@@ -76,6 +82,7 @@ test('publishIncrementalArchive adds new posts to index.html and leaves existing
     expect(merged).toContain('"id":4')
     expect(merged).not.toContain('"id":5')
     const html = await fs.readFile(path.join(archive, 'index.html'), 'utf8')
+    expect(embeddedPosts(html)).toEqual(merged.trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)))
     expect(html).toContain('"id":3')
     expect(html).toContain('"id":4')
     expect(html).toContain('idh166.com/media/api/resource/image/new.jpg')
@@ -106,6 +113,50 @@ test('publishIncrementalArchive adds new posts to index.html and leaves existing
     expect(revisedHtml).toContain('rewritten body')
     expect(revisedHtml).toContain('kept body')
     expect(revisedHtml).toContain('revived body')
+    expect(embeddedPosts(revisedHtml)).toEqual(refreshed.trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)))
+  }
+  finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('publishIncrementalArchive stores one grouped row in both files', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'incremental-group-'))
+  const archive = path.join(root, 'authenticated')
+  const shared = '同一篇正文'.repeat(40)
+  const base = {
+    phone: '13000000000',
+    name: '甲',
+    age: 27,
+    household: '350',
+    service: '同项',
+    title: 'title',
+    status: 0,
+    isPrivate: 0,
+    postTop: 0,
+    topicInfo: { topicName: '测试' },
+    media: [] as string[],
+  }
+  try {
+    await fs.mkdir(path.join(archive, 'idh166.com', 'api', 'posts'), { recursive: true })
+    await fs.mkdir(path.join(archive, 'yq141.com', 'api', 'posts'), { recursive: true })
+    await fs.writeFile(path.join(archive, 'index.html'), 'old page')
+    await fs.writeFile(path.join(archive, 'posts-merged.jsonl'), '')
+    await fs.writeFile(path.join(archive, 'idh166.com', 'api', 'posts', 'post_11.json'), JSON.stringify({
+      result: { ...base, id: 11, content: `${shared}\n电话 1`, createTime: '2026-12-01 00:00:00' },
+    }))
+    await fs.writeFile(path.join(archive, 'yq141.com', 'api', 'posts', 'post_12.json'), JSON.stringify({
+      result: { ...base, id: 12, content: `${shared}\n电报 1`, createTime: '2026-12-07 00:00:00' },
+    }))
+    await publishIncrementalArchive(['idh166.com', 'yq141.com'], { outDir: root, log: () => {} } as CrawlOptions)
+    const lines = (await fs.readFile(path.join(archive, 'posts-merged.jsonl'), 'utf8')).trim().split(/\r?\n/).filter(Boolean)
+    expect(lines).toHaveLength(1)
+    const group = JSON.parse(lines[0] ?? '{}') as { site: string; id: number; sources: Array<{ site: string; id: number }> }
+    expect(group.site).toBe('idh166.com')
+    expect(group.id).toBe(11)
+    expect(group.sources.map(source => `${source.site}#${source.id}`)).toEqual(['idh166.com#11', 'yq141.com#12'])
+    const html = await fs.readFile(path.join(archive, 'index.html'), 'utf8')
+    expect(embeddedPosts(html)).toEqual([group])
   }
   finally {
     await fs.rm(root, { recursive: true, force: true })
