@@ -13,6 +13,7 @@ import { SiteAuthError } from './native-crawler.ts'
 interface ArchivePost extends PostImageRecord {
   sources: Array<Pick<PostImageRecord, 'site' | 'id'>>
   places?: string[]
+  video?: boolean
 }
 
 const POST_DATA_SLOT = '<!-- ARCHIVE_POSTS -->'
@@ -97,8 +98,11 @@ async function buildArchivePosts(posts: PostImageRecord[], outDir: string): Prom
     const places: string[] = []
     const seenTags = new Set<string>()
     const seenPlaces = new Set<string>()
+    let video = false
     for (const post of group) {
       const fields = await archiveFields(outDir, post)
+      if (fields.video)
+        video = true
       for (const tag of fields.tags) {
         if (seenTags.has(tag))
           continue
@@ -112,22 +116,26 @@ async function buildArchivePosts(posts: PostImageRecord[], outDir: string): Prom
         places.push(place)
       }
     }
-    deduplicated.push({ ...primary, images, tags, ...(places.length ? { places } : {}), sources: group.map(({ site, id }) => ({ site, id })) })
+    deduplicated.push({ ...primary, images, tags, ...(places.length ? { places } : {}), ...(video ? { video: true } : {}), sources: group.map(({ site, id }) => ({ site, id })) })
   }
   return deduplicated
 }
 
-async function archiveFields(outDir: string, post: PostImageRecord): Promise<{ tags: string[], places: string[] }> {
+function detailHasVideo(value: unknown): boolean {
+  return Array.isArray(value) && value.some(item => typeof item === 'string' && item.trim() !== '')
+}
+
+async function archiveFields(outDir: string, post: PostImageRecord): Promise<{ tags: string[], places: string[], video: boolean }> {
   const stored = (post.tags ?? []).map(tag => tag.trim()).filter(Boolean)
   try {
     const text = await fs.readFile(path.join(outDir, post.site, 'api', 'posts', `post_${post.id}.json`), 'utf8')
-    const parsed = JSON.parse(text) as { result?: { name?: unknown, age?: unknown, household?: unknown, service?: unknown, phone?: unknown, topicInfo?: { topicName?: unknown } | null } }
+    const parsed = JSON.parse(text) as { result?: { name?: unknown, age?: unknown, household?: unknown, service?: unknown, phone?: unknown, video?: unknown, topicInfo?: { topicName?: unknown } | null } }
     const result = parsed.result ?? {}
     const topicName = typeof result.topicInfo?.topicName === 'string' ? result.topicInfo.topicName.trim() : ''
-    return { tags: stored.length ? stored : postTags(result), places: topicName ? [topicName] : [] }
+    return { tags: stored.length ? stored : postTags(result), places: topicName ? [topicName] : [], video: detailHasVideo(result.video) }
   }
   catch {
-    return { tags: stored, places: [] }
+    return { tags: stored, places: [], video: false }
   }
 }
 

@@ -248,8 +248,14 @@
           <option value="site">站点</option>
           <option value="place">地址</option>
           <option value="phone">手机号区域</option>
+          <option value="age">年龄</option>
+          <option value="date">发帖日期</option>
+          <option value="household">家用</option>
           <option value="height">身高</option>
           <option value="weight">体重</option>
+          <option value="cup">罩杯</option>
+          <option value="duration">时长</option>
+          <option value="video">视频</option>
           <option value="telegram">TG账号</option>
         </select>
         <select id="filter-value" aria-label="过滤值" disabled>
@@ -434,6 +440,57 @@
     return kind === 'height' ? heightOf(content) : weightOf(content)
   }
 
+  function postedOn(post) {
+    const time = typeof post.createTime === 'string' ? post.createTime.trim() : ''
+    const match = /^(\d{4}-\d{2}-\d{2})/.exec(time)
+    return match ? match[1] : ''
+  }
+
+  function agesOf(post) {
+    return tagList(post).filter((tag) => {
+      const match = /^(\d{1,3})歲$/.exec(tag)
+      if (!match)
+        return false
+      const age = Number(match[1])
+      return age >= 16 && age <= 60
+    })
+  }
+
+  function householdsOf(post) {
+    return tagList(post).flatMap((tag) => {
+      const match = /^家用\s+(\d+)$/.exec(tag)
+      return match ? [match[1]] : []
+    })
+  }
+
+  function cupOf(post) {
+    const content = typeof post.content === 'string' ? post.content : ''
+    const labeled = content.match(/(?:胸围|胸圍|罩杯)[^\n]{0,16}?(\d{2,3})\s*([A-Ha-h])/)
+    const bare = labeled ? null : content.match(/(?:^|[^\d])(\d{2})\s*([A-Ha-h])\s*(?:罩杯|杯)/)
+    const match = labeled || bare
+    if (!match)
+      return ''
+    const band = Number(match[1])
+    if (!((band >= 30 && band <= 45) || (band >= 70 && band <= 110)))
+      return ''
+    return match[2].toUpperCase()
+  }
+
+  function durationOf(post) {
+    const content = typeof post.content === 'string' ? post.content : ''
+    const match = content.match(/(?:时长|時長)[^\d\n]{0,8}(\d{2,3})/)
+    if (!match)
+      return ''
+    const minutes = Number(match[1])
+    if (minutes < 20 || minutes > 180)
+      return ''
+    return minutes + '分钟'
+  }
+
+  function hasVideo(post) {
+    return post.video === true
+  }
+
   function hasTelegram(post) {
     const text = [post.title, post.content].filter(item => typeof item === 'string').join('\n')
     if (/(?:t|telegram)\.me\/\S{3,}/i.test(text))
@@ -460,12 +517,40 @@
         const measure = bodyMeasure(post, kind)
         if (measure) values.add(measure)
       }
+      else if (kind === 'age') {
+        for (const age of agesOf(post))
+          values.add(age)
+      }
+      else if (kind === 'date') {
+        const day = postedOn(post)
+        if (day) values.add(day)
+      }
+      else if (kind === 'household') {
+        for (const price of householdsOf(post))
+          values.add(price)
+      }
+      else if (kind === 'cup') {
+        const cup = cupOf(post)
+        if (cup) values.add(cup)
+      }
+      else if (kind === 'duration') {
+        const duration = durationOf(post)
+        if (duration) values.add(duration)
+      }
+      else if (kind === 'video')
+        values.add(hasVideo(post) ? '有' : '无')
       else if (kind === 'telegram')
         values.add(hasTelegram(post) ? '有' : '无')
     }
     if (kind === 'height' || kind === 'weight')
       return [...values].sort(compareMeasures)
-    if (kind === 'telegram')
+    if (kind === 'date')
+      return [...values].sort((left, right) => right.localeCompare(left))
+    if (kind === 'age' || kind === 'household' || kind === 'duration')
+      return [...values].sort(compareLeadingNumber)
+    if (kind === 'cup')
+      return [...values].sort((left, right) => left.localeCompare(right))
+    if (kind === 'video' || kind === 'telegram')
       return [...values].sort((left, right) => ['有', '无'].indexOf(left) - ['有', '无'].indexOf(right))
     return [...values].sort((left, right) => {
       const leftIndex = phoneRegionOrder.indexOf(left)
@@ -474,6 +559,14 @@
         return (leftIndex === -1 ? phoneRegionOrder.length : leftIndex) - (rightIndex === -1 ? phoneRegionOrder.length : rightIndex)
       return left.localeCompare(right, 'zh-CN')
     })
+  }
+
+  function compareLeadingNumber(left, right) {
+    const a = Number.parseInt(left, 10)
+    const b = Number.parseInt(right, 10)
+    if (Number.isFinite(a) && Number.isFinite(b) && a !== b)
+      return a - b
+    return left.localeCompare(right, 'zh-CN')
   }
 
   function compareMeasures(left, right) {
@@ -525,6 +618,18 @@
       return phoneRegion(post) === value
     if (kind === 'height' || kind === 'weight')
       return bodyMeasure(post, kind) === value
+    if (kind === 'age')
+      return agesOf(post).includes(value)
+    if (kind === 'date')
+      return postedOn(post) === value
+    if (kind === 'household')
+      return householdsOf(post).includes(value)
+    if (kind === 'cup')
+      return cupOf(post) === value
+    if (kind === 'duration')
+      return durationOf(post) === value
+    if (kind === 'video')
+      return (hasVideo(post) ? '有' : '无') === value
     if (kind === 'telegram')
       return (hasTelegram(post) ? '有' : '无') === value
     return true
