@@ -1,7 +1,8 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
+import { DEFAULT_OPTIONS, SiteCrawler } from '../src/crawler.ts'
 import { findLocalPostIds, writeIfAbsent } from '../src/incremental.ts'
 
 test('findLocalPostIds reads archive details and merged rows without other hosts', async () => {
@@ -19,6 +20,52 @@ test('findLocalPostIds reads archive details and merged rows without other hosts
     await fs.writeFile(path.join(root, 'idh166.com', 'posts.jsonl'), `${JSON.stringify({ id: 7 })}\n`)
     const ids = await findLocalPostIds(root, 'IDH166.com')
     expect([...ids].sort((a, b) => a - b)).toEqual([5, 6, 7, 8])
+  }
+  finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+test('incremental crawl prints listed posts that already have a local deletion record', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'incremental-deleted-'))
+  const urls: string[] = []
+  const logs: string[] = []
+  vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input : input.url)
+    urls.push(`${url.pathname}${url.search}`)
+    const page = url.searchParams.get('page')
+    let body: unknown = { code: 0, result: {} }
+    if (url.pathname.endsWith('/topic/classList') || url.pathname.endsWith('/topic/hot'))
+      body = { code: 0, result: [] }
+    else if (url.pathname.endsWith('/post/lastPostNew'))
+      body = { code: 0, result: { data: page === '1' ? [{ id: 5 }, { id: 6 }] : [] } }
+    else if (url.pathname.endsWith('/post/detail'))
+      body = { code: 0, result: { id: Number(url.searchParams.get('id')), title: 'kept', content: 'body' } }
+    else if (url.pathname.endsWith('/comment/list'))
+      body = { code: 0, result: { data: [] } }
+    return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
+  })
+  try {
+    await fs.writeFile(path.join(root, 'deleted-posts.jsonl'), `${JSON.stringify({ site: 'idh166.com', id: 5, deletedAt: '2026-12-04T00:00:00.000Z' })}\n`)
+    const crawler = new SiteCrawler('idh166.com', {
+      ...DEFAULT_OPTIONS,
+      outDir: root,
+      incremental: true,
+      downloadMedia: false,
+      minIntervalMs: 0,
+      concurrency: 1,
+      maxListPages: 5,
+      log: message => logs.push(message),
+    })
+    await crawler.run()
+    expect(logs).toContain('[idh166.com] 帖子 5 在本地删除记录中，已跳过')
+    expect(logs.join('\n')).not.toContain('帖子 6 在本地删除记录中')
+    expect(urls.some(url => url.includes('/post/detail') && url.includes('id=5'))).toBe(false)
+    expect(urls.some(url => url.includes('/post/detail') && url.includes('id=6'))).toBe(true)
   }
   finally {
     await fs.rm(root, { recursive: true, force: true })

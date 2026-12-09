@@ -295,6 +295,8 @@ export class SiteCrawler {
     for (const id of this.postIds) {
       if (this.deletedIds.has(id)) {
         skippedDeleted++
+        if (this.opts.incremental)
+          this.log(`[${this.host}] 帖子 ${id} 在本地删除记录中，已跳过`)
         continue
       }
       if (this.localPostIds.has(id) || this.postIdsDone.has(id)) {
