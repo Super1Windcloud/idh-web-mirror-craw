@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
 import process from 'node:process'
+import type { LastPostNewResponse } from './last-post-new.ts'
 import { siteAuthEntries } from './login.ts'
 
 export interface MainListPage {
@@ -11,16 +12,6 @@ export interface MainListPage {
   lastPage: number | null
   perPage: number | null
   currentPage: number | null
-}
-
-interface ListBody {
-  code?: unknown
-  result?: {
-    total?: unknown
-    last_page?: unknown
-    per_page?: unknown
-    current_page?: unknown
-  }
 }
 
 export function formatMainListPage(page: MainListPage): string {
@@ -73,9 +64,9 @@ export async function fetchMainListPage(input: {
     const text = await response.text()
     if (!response.ok)
       return { ...empty, detail: `HTTP ${response.status}` }
-    let body: ListBody | null = null
+    let body: LastPostNewResponse | null = null
     try {
-      body = JSON.parse(text) as ListBody
+      body = JSON.parse(text) as LastPostNewResponse
     }
     catch {
       return { ...empty, detail: '响应不是 JSON' }

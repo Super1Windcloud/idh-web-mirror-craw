@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { deletedPostKey, readDeletedPostKeys } from './deleted-posts.ts'
 import { findLocalPostIds, incrementalSiteDir, writeIfAbsent } from './incremental.ts'
+import type { LastPostNewResponse } from './last-post-new.ts'
 import { FirecrawlAccountError, FirecrawlCrawler } from './firecrawl-crawler.ts'
 import { NativeCrawler, type RequestOptions, SiteAuthError } from './native-crawler.ts'
 
@@ -591,7 +592,7 @@ export class SiteCrawler {
   }
 
   private async enumeratePostIds(): Promise<void> {
-    const add = (post: PostRecord) => {
+    const add = (post: { id: number }) => {
       if (typeof post.id === 'number')
         this.postIds.add(post.id)
     }
@@ -599,9 +600,9 @@ export class SiteCrawler {
     let emptyStreak = 0
     for (let page = 1; page <= this.opts.maxListPages; page++) {
       const file = path.join(this.apiDir, `list_lastPostNew_p${page}.json`)
-      let res: ApiResponse<Paged<PostRecord>>
+      let res: LastPostNewResponse
       try {
-        res = await this.cachedJson(file, () => this.http.getJson('post/lastPostNew', { page, keyword: '' }), false, this.opts.incremental)
+        res = await this.cachedJson(file, () => this.http.getJson<LastPostNewResponse>('post/lastPostNew', { page, keyword: '' }), false, this.opts.incremental)
       }
       catch (error) {
         this.recordFailure('list', page, error)
