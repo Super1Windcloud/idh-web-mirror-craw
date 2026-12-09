@@ -6,7 +6,8 @@ import { archiveBuilderStamp } from './archive-builder-stamp.ts'
 import { comparePostImages, type CrawlOptions, type PostImageRecord, postTags, SiteCrawler, writeMergedPostImages } from './crawler.ts'
 import { readDeletedPosts, recordDeletedPosts, type DeletedPost } from './deleted-posts.ts'
 import { archiveRootFor } from './incremental.ts'
-import { contentKey, DETAIL_NAME, savedPostResult } from './post-list-change.ts'
+import { groupIndexes, orderByPreferredSite } from './content-similarity.ts'
+import { contentKey, DETAIL_NAME, groupMatchSignature, savedPostResult } from './post-list-change.ts'
 import { hasSiteLogin, loginSites } from './login.ts'
 import { SiteAuthError } from './native-crawler.ts'
 
@@ -46,18 +47,12 @@ async function crawlSite(site: string, options: CrawlOptions): Promise<PostImage
 }
 
 async function buildArchivePosts(posts: PostImageRecord[], outDir: string): Promise<ArchivePost[]> {
-  const groups = new Map<string, PostImageRecord[]>()
-  for (const post of posts) {
-    const body = post.content.normalize('NFC').replace(/\r\n?/g, '\n').trim()
-    const key = body ? `body:${body}` : `post:${post.site}:${post.id}`
-    const group = groups.get(key) ?? []
-    group.push(post)
-    groups.set(key, group)
-  }
+  const signatures = await Promise.all(posts.map(post => postMatchSignature(outDir, post)))
+  const groups = groupIndexes(posts.map(post => post.content), undefined, signatures).map(indexes => orderByPreferredSite(indexes.map(index => posts[index]!), comparePostImages))
 
   const hashes = new Map<string, string>()
   const deduplicated: ArchivePost[] = []
-  for (const group of groups.values()) {
+  for (const group of groups) {
     const [primary] = group
     const imagesByUrl = new Map<string, PostImageRecord['images'][number]>()
     for (const post of group) {
@@ -130,6 +125,11 @@ async function buildArchivePosts(posts: PostImageRecord[], outDir: string): Prom
 
 function detailHasVideo(value: unknown): boolean {
   return Array.isArray(value) && value.some(item => typeof item === 'string' && item.trim() !== '')
+}
+
+async function postMatchSignature(outDir: string, post: PostImageRecord): Promise<string> {
+  const result = await versionResult(outDir, post)
+  return result ? groupMatchSignature(result) : `missing\0${post.site}\0${post.id}`
 }
 
 async function sourceContentKey(outDir: string, post: PostImageRecord): Promise<string | undefined> {
