@@ -753,16 +753,12 @@ export async function deleteArchivePosts(outDir: string, sources: ArchiveSource[
       tombstones.push(source)
       continue
     }
-    let keyed = false
     for (const file of files) {
       const result = await readDetailResult(file)
       if (!result)
         continue
       tombstones.push({ site: source.site, id: source.id, contentKey: contentKey(result) })
-      keyed = true
     }
-    if (!keyed)
-      tombstones.push({ site: source.site, id: source.id })
   }
   await recordDeletedPosts(root, tombstones)
 

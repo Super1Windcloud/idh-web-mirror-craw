@@ -66,6 +66,28 @@ test('deleteArchivePosts removes the source record, detail, private image, and p
   }
 })
 
+test('deleteArchivePosts drops an already removed post without recording a tombstone', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-delete-gone-'))
+  try {
+    await fs.writeFile(path.join(root, 'posts-merged.jsonl'), `${JSON.stringify({
+      site: 'idh166.com',
+      id: 4,
+      createTime: '2026-12-02 10:00:00',
+      title: 'gone',
+      content: 'taken down',
+      images: [],
+    })}\n`)
+    await fs.writeFile(path.join(root, 'index.html'), '<html></html>')
+    const removed = await deleteArchivePosts(root, [{ site: 'idh166.com', id: 4 }])
+    expect(removed).toEqual([{ site: 'idh166.com', id: 4 }])
+    expect(await fs.readFile(path.join(root, 'posts-merged.jsonl'), 'utf8')).not.toContain('"id":4')
+    await expect(fs.access(path.join(root, 'deleted-posts.jsonl'))).rejects.toThrow()
+  }
+  finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
 test('deleteArchivePosts refuses to rewrite when builder source changed after startup', async () => {
   const root = await fixture()
   const mergedPath = path.join(root, 'posts-merged.jsonl')
