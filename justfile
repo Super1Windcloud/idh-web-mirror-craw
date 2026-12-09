@@ -29,6 +29,10 @@ login *sites:
 check-tokens:
     npm run check-tokens
 
+# 请求两个站的主列表第 1 页，打印页数、总帖子数、每页条数和当前页
+list-pages *args:
+    npm run list-pages -- {{args}}
+
 # 每 10 分钟检查一次；到期前 30 分钟重新登录并写回 .env。验证码需要在这个终端输入
 refresh-tokens *args:
     npm run refresh-tokens -- {{args}}

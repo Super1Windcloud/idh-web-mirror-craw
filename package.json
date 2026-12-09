@@ -26,6 +26,7 @@
     "test": "vitest",
     "login": "node src/login.ts",
     "check-tokens": "node src/check-tokens.ts",
+    "list-pages": "node src/list-pages.ts",
     "refresh-tokens": "node src/refresh-tokens.ts",
     "crawl": "node src/cli.ts",
     "crawl:incremental": "node src/cli.ts --incremental --out data",
