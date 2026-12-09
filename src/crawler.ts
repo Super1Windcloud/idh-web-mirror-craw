@@ -1,9 +1,9 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { deletedPostKey, readDeletedPostKeys } from './deleted-posts.ts'
-import { archiveRootFor, findLocalPostIds, incrementalSiteDir, writeIfAbsent } from './incremental.ts'
+import { readDeletedPosts, type DeletedPost } from './deleted-posts.ts'
+import { findLocalPostIds, incrementalSiteDir, writeIfAbsent } from './incremental.ts'
 import type { LastPostNewItem, LastPostNewResponse } from './last-post-new.ts'
-import { appendRefreshPost, changedListFields, savedPostResult } from './post-list-change.ts'
+import { changedListFields, contentKey, DETAIL_NAME, listedVersionDeleted, savedPostResult } from './post-list-change.ts'
 import type { PostDetail, PostDetailResponse, PostDetailUser } from './post-detail.ts'
 import { FirecrawlAccountError, FirecrawlCrawler } from './firecrawl-crawler.ts'
 import { NativeCrawler, type RequestOptions, SiteAuthError } from './native-crawler.ts'
@@ -133,6 +133,7 @@ export interface PostImageRecord {
   content: string
   images: Array<{ url: string; path: string | null }>
   tags?: string[]
+  contentKey?: string
 }
 
 export function postTags(post: { name?: unknown; age?: unknown; household?: unknown; service?: unknown; phone?: unknown }): string[] {
@@ -220,8 +221,11 @@ export class SiteCrawler {
   private readonly postIds = new Set<number>()
   private readonly postIdsDone = new Set<number>()
   private readonly deletedIds = new Set<number>()
+  private deletedRecords: DeletedPost[] = []
   private readonly localPostIds = new Set<number>()
   private readonly listedPosts = new Map<number, LastPostNewItem>()
+  private detailVersions = new Map<number, Record<string, unknown>[]>()
+  private readonly recoveredPosts = new Map<number, Record<string, unknown>[]>()
   private readonly commentIdsDone = new Set<string>()
   private readonly users = new Map<number, Record<string, unknown>>()
   private readonly mediaTasks: MediaItem[] = []
@@ -275,38 +279,48 @@ export class SiteCrawler {
       await this.crawlVideoList()
 
     const ids: number[] = []
-    const refreshIds = new Set<number>()
+    const newVersionIds = new Set<number>()
     let skippedDeleted = 0
     let skippedLocal = 0
+    if (this.opts.incremental)
+      await this.loadDetailVersions()
     for (const id of this.postIds) {
-      if (this.deletedIds.has(id)) {
-        skippedDeleted++
-        if (this.opts.incremental)
-          this.log(`[${this.host}] 帖子 ${id} 在本地删除记录中，已跳过`)
-        continue
-      }
-      if (this.opts.incremental && this.localPostIds.has(id)) {
-        const live = this.listedPosts.get(id)
-        const saved = live ? await this.savedListPost(id) : null
-        const changed = live && saved ? changedListFields(live, saved) : []
-        if (changed.length > 0) {
-          refreshIds.add(id)
-          this.log(`[${this.host}] 帖子 ${id} 内容已变化（${changed.join('、')}），重新抓取`)
-          ids.push(id)
+      if (!this.opts.incremental) {
+        if (this.deletedIds.has(id)) {
+          skippedDeleted++
           continue
         }
+        if (this.localPostIds.has(id) || this.postIdsDone.has(id)) {
+          skippedLocal++
+          continue
+        }
+        ids.push(id)
+        continue
       }
-      if (this.localPostIds.has(id) || this.postIdsDone.has(id)) {
+      const decision = this.classifyListed(id)
+      if (decision === 'deleted') {
+        skippedDeleted++
+        this.log(`[${this.host}] 帖子 ${id} 在本地删除记录中，已跳过`)
+        continue
+      }
+      if (decision === 'unchanged') {
         skippedLocal++
+        continue
+      }
+      if (decision === 'new-version') {
+        newVersionIds.add(id)
+        const fields = this.changedFields(id)
+        this.log(`[${this.host}] 帖子 ${id} 内容已变化（${fields.join('、')}），作为新帖归档`)
+        ids.push(id)
         continue
       }
       ids.push(id)
     }
     const limited = this.opts.maxPosts > 0 ? ids.slice(0, this.opts.maxPosts) : ids
-    this.log(`[${this.host}] posts to fetch: ${limited.length} (already done: ${this.postIdsDone.size}, unchanged: ${skippedLocal}, changed: ${refreshIds.size}, deleted: ${skippedDeleted})`)
+    this.log(`[${this.host}] posts to fetch: ${limited.length} (already done: ${this.postIdsDone.size}, unchanged: ${skippedLocal}, changed: ${newVersionIds.size}, deleted: ${skippedDeleted})`)
 
     await this.mapLimit(limited, this.opts.concurrency, async (id) => {
-      await this.crawlPost(id, refreshIds.has(id))
+      await this.crawlPost(id, newVersionIds.has(id))
     })
 
     if (this.opts.downloadMedia)
@@ -447,10 +461,12 @@ export class SiteCrawler {
   private async loadState(): Promise<void> {
     const posts = await readJsonl<PostDetail>(path.join(this.baseDir, 'posts.jsonl'))
     for (const post of posts) {
-      if (typeof post.id === 'number' && this.deletedIds.has(post.id))
+      if (typeof post.id !== 'number')
         continue
-      if (typeof post.id === 'number')
-        this.postIdsDone.add(post.id)
+      this.rememberRecovered(post)
+      if (this.deletedIds.has(post.id))
+        continue
+      this.postIdsDone.add(post.id)
       this.enqueuePostMedia(post)
     }
     const comments = await readJsonl<CommentRecord>(path.join(this.baseDir, 'comments.jsonl'))
@@ -697,44 +713,125 @@ export class SiteCrawler {
   }
 
   private async loadDeletedIds(): Promise<void> {
-    const keys = await readDeletedPostKeys(this.opts.outDir)
-    const prefix = `${this.host.toLowerCase()}#`
-    for (const key of keys) {
-      if (!key.startsWith(prefix))
-        continue
-      const id = Number(key.slice(prefix.length))
-      if (Number.isInteger(id) && deletedPostKey(this.host, id) === key)
-        this.deletedIds.add(id)
-    }
+    const host = this.host.toLowerCase()
+    this.deletedRecords = (await readDeletedPosts(this.opts.outDir)).filter(post => post.site.toLowerCase() === host)
+    for (const post of this.deletedRecords)
+      this.deletedIds.add(post.id)
   }
 
-  private async savedListPost(id: number): Promise<Record<string, unknown> | null> {
+  private rememberRecovered(post: object): void {
+    const saved = savedPostResult(post)
+    if (!saved || typeof saved.id !== 'number')
+      return
+    const list = this.recoveredPosts.get(saved.id) ?? []
+    list.push(saved)
+    this.recoveredPosts.set(saved.id, list)
+  }
+
+  private async loadDetailVersions(): Promise<void> {
+    const dir = path.join(this.apiDir, 'posts')
+    let names: string[] = []
     try {
-      const text = await fs.readFile(path.join(this.apiDir, 'posts', `post_${id}.json`), 'utf8')
-      return savedPostResult(JSON.parse(text))
+      names = await fs.readdir(dir)
     }
-    catch {
-      return null
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+        throw error
+      return
     }
+    const versions = new Map<number, Record<string, unknown>[]>()
+    for (const name of names) {
+      const match = DETAIL_NAME.exec(name)
+      if (!match)
+        continue
+      const id = Number(match[1])
+      let saved: Record<string, unknown> | null
+      try {
+        saved = savedPostResult(JSON.parse(await fs.readFile(path.join(dir, name), 'utf8')))
+      }
+      catch {
+        continue
+      }
+      if (!saved)
+        continue
+      const marked = match[2]
+      if (marked && marked !== contentKey(saved))
+        continue
+      const list = versions.get(id) ?? []
+      list.push(saved)
+      versions.set(id, list)
+    }
+    this.detailVersions = versions
   }
 
-  private async crawlPost(id: number, replaceDetail = false): Promise<void> {
-    if (this.deletedIds.has(id) || this.postIdsDone.has(id))
+  private deletionRecords(id: number): DeletedPost[] {
+    return this.deletedRecords.filter(record => record.id === id)
+  }
+
+  private savedSnapshots(id: number): Record<string, unknown>[] {
+    const details = this.detailVersions.get(id) ?? []
+    if (details.length > 0)
+      return details
+    return this.recoveredPosts.get(id) ?? []
+  }
+
+  private deletionSnapshots(id: number): Record<string, unknown>[] {
+    return [
+      ...(this.detailVersions.get(id) ?? []),
+      ...(this.recoveredPosts.get(id) ?? []),
+    ]
+  }
+
+  private detailMatchesLive(id: number): boolean {
+    const live = this.listedPosts.get(id)
+    if (!live)
+      return false
+    return (this.detailVersions.get(id) ?? []).some(version => changedListFields(live, version).length === 0)
+  }
+
+  private classifyListed(id: number): 'deleted' | 'unchanged' | 'new-version' | 'fetch' {
+    const live = this.listedPosts.get(id)
+    const records = this.deletionRecords(id)
+    if (live && this.detailMatchesLive(id))
+      return 'unchanged'
+    if (live && listedVersionDeleted(live, records, this.deletionSnapshots(id)))
+      return 'deleted'
+    if (!live && records.length > 0)
+      return 'deleted'
+    if (!this.localPostIds.has(id))
+      return 'fetch'
+    const baseline = this.savedSnapshots(id)
+    if (!live || baseline.length === 0)
+      return 'unchanged'
+    if (baseline.some(version => changedListFields(live, version).length === 0))
+      return 'unchanged'
+    return 'new-version'
+  }
+
+  private changedFields(id: number): string[] {
+    const live = this.listedPosts.get(id)
+    if (!live)
+      return []
+    const diffs = this.savedSnapshots(id).map(version => changedListFields(live, version))
+    diffs.sort((left, right) => left.length - right.length)
+    return diffs[0] ?? []
+  }
+
+  private async crawlPost(id: number, asNewVersion = false): Promise<void> {
+    if (!asNewVersion && (this.deletedIds.has(id) || this.postIdsDone.has(id) || this.localPostIds.has(id)))
       return
-    if (!replaceDetail && this.localPostIds.has(id))
-      return
-    const file = path.join(this.apiDir, 'posts', `post_${id}.json`)
+    const dir = path.join(this.apiDir, 'posts')
     let res: PostDetailResponse
     try {
-      if (replaceDetail) {
+      if (asNewVersion) {
         res = await this.http.getJson<PostDetailResponse>('post/detail', { id })
         if (res.code !== 0 || !res.result)
           throw new Error(`code=${res.code} ${res.msg ?? ''}`)
-        await fs.mkdir(path.dirname(file), { recursive: true })
-        await fs.writeFile(file, `${JSON.stringify(res, null, 1)}\n`)
+        const file = path.join(dir, `post_${id}_${contentKey(res.result)}.json`)
+        await writeIfAbsent(file, `${JSON.stringify(res, null, 1)}\n`)
       }
       else {
-        res = await this.cachedJson(file, () => this.http.getJson<PostDetailResponse>('post/detail', { id }))
+        res = await this.cachedJson(path.join(dir, `post_${id}.json`), () => this.http.getJson<PostDetailResponse>('post/detail', { id }))
       }
     }
     catch (error) {
@@ -751,10 +848,7 @@ export class SiteCrawler {
     if (post.userInfo)
       this.collectUser(post.userInfo, 'post')
     this.enqueuePostMedia(post)
-    if (replaceDetail) {
-      await appendRefreshPost(archiveRootFor(this.opts.outDir), this.host, id)
-    }
-    else {
+    if (!asNewVersion) {
       try {
         await this.crawlComments(id)
       }
@@ -763,11 +857,10 @@ export class SiteCrawler {
         this.recordFailure('post-comments', id, error)
         return
       }
+      await this.postsFile.append(post)
     }
     this.postIdsDone.add(id)
     this.stats.posts++
-    if (!replaceDetail)
-      await this.postsFile.append(post)
     if (this.stats.posts % 25 === 0)
       this.log(`[${this.host}] posts: ${this.stats.posts}/${this.postIds.size}, comments: ${this.stats.comments}, media: ${this.stats.mediaDiscovered}`)
   }

@@ -2,8 +2,7 @@ import type { Dirent } from 'node:fs'
 import { existsSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-
-const POST_FILE = /^post_(\d+)\.json$/
+import { DETAIL_NAME } from './post-list-change.ts'
 
 function isMissing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === 'ENOENT'
@@ -20,7 +19,7 @@ async function addDetailIds(dir: string, ids: Set<number>): Promise<void> {
     throw error
   }
   for (const name of names) {
-    const match = POST_FILE.exec(name)
+    const match = DETAIL_NAME.exec(name)
     if (match)
       ids.add(Number(match[1]))
   }

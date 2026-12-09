@@ -5,6 +5,7 @@ import { expect, test } from 'vitest'
 import { publishIncrementalArchive } from '../src/archive.ts'
 import type { CrawlOptions } from '../src/crawler.ts'
 import { incrementalSiteDir } from '../src/incremental.ts'
+import { contentKey } from '../src/post-list-change.ts'
 
 test('incremental crawl writes into the existing archive directory', () => {
   const root = path.join(os.tmpdir(), 'incremental-site-dir')
@@ -90,16 +91,21 @@ test('publishIncrementalArchive adds new posts to index.html and leaves existing
     expect(await fs.readFile(path.join(archive, 'posts-merged.jsonl'), 'utf8')).toBe(mergedAgain)
     expect(await fs.readFile(path.join(archive, 'index.html'), 'utf8')).toBe(htmlAgain)
 
-    await fs.writeFile(existingDetail, JSON.stringify({
-      result: { id: 2, title: 'kept', content: 'rewritten body', createTime: '2026-12-08 12:00:00', media: ['/api/resource/image/new.jpg'], status: 0, isPrivate: 0 },
-    }))
-    await fs.writeFile(path.join(archive, 'refresh-posts.jsonl'), `${JSON.stringify({ site: 'idh166.com', id: 2 })}\n`)
+    const rewritten = { id: 2, title: 'kept', content: 'rewritten body', createTime: '2026-12-08 12:00:00', media: ['/api/resource/image/new.jpg'], status: 0, isPrivate: 0 }
+    await fs.writeFile(path.join(archive, 'idh166.com', 'api', 'posts', `post_2_${contentKey(rewritten)}.json`), JSON.stringify({ result: rewritten }))
+    const revived = { id: 5, title: 'again', content: 'revived body', createTime: '2026-12-08 13:00:00', media: [], status: 0, isPrivate: 0 }
+    await fs.writeFile(path.join(archive, 'idh166.com', 'api', 'posts', `post_5_${contentKey(revived)}.json`), JSON.stringify({ result: revived }))
     await publishIncrementalArchive(['idh166.com'], options)
     const refreshed = await fs.readFile(path.join(archive, 'posts-merged.jsonl'), 'utf8')
     expect(refreshed).toContain('rewritten body')
-    expect(refreshed).not.toContain('kept body')
-    expect(await fs.readFile(path.join(archive, 'index.html'), 'utf8')).toContain('rewritten body')
-    await expect(fs.access(path.join(archive, 'refresh-posts.jsonl'))).rejects.toThrow()
+    expect(refreshed).toContain('kept body')
+    expect(refreshed).toContain('revived body')
+    expect(refreshed).not.toContain('deleted body')
+    expect(await fs.readFile(existingDetail, 'utf8')).toBe('ORIGINAL')
+    const revisedHtml = await fs.readFile(path.join(archive, 'index.html'), 'utf8')
+    expect(revisedHtml).toContain('rewritten body')
+    expect(revisedHtml).toContain('kept body')
+    expect(revisedHtml).toContain('revived body')
   }
   finally {
     await fs.rm(root, { recursive: true, force: true })

@@ -122,6 +122,8 @@ async function main(): Promise<void> {
       path.join(root, 'src', 'archive.ts'),
       path.join(root, 'src', 'archive-builder-stamp.ts'),
       path.join(root, 'src', 'crawler.ts'),
+      path.join(root, 'src', 'deleted-posts.ts'),
+      path.join(root, 'src', 'post-list-change.ts'),
       path.join(root, 'src', 'archive-template.html'),
     ],
   })

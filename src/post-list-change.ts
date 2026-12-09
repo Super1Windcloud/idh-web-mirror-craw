@@ -1,8 +1,4 @@
-import fs from 'node:fs/promises'
-import path from 'node:path'
-import { deletedPostKey } from './deleted-posts.ts'
-
-const REFRESH_POSTS_FILE = 'refresh-posts.jsonl'
+import { createHash } from 'node:crypto'
 
 const COMPARED_FIELDS = [
   'content',
@@ -22,6 +18,9 @@ const COMPARED_FIELDS = [
   'isPrivate',
   'postTop',
 ] as const
+
+/** post_<id>.json 或 post_<id>_<contentKey>.json。 */
+export const DETAIL_NAME = /^post_(\d+)(?:_([0-9a-f]{16}))?\.json$/
 
 function text(value: unknown): string {
   if (typeof value === 'number' && Number.isFinite(value))
@@ -82,70 +81,39 @@ export function changedListFields(live: object, saved: object): string[] {
   return changed
 }
 
-export function refreshPostsPath(archiveRoot: string): string {
-  return path.join(archiveRoot, REFRESH_POSTS_FILE)
+/** 同一编号的不同内容版本。空字段按空值计入，所以列表行和详情要对齐这些字段后指纹才相同。 */
+export function contentKey(row: object): string {
+  const record = row as Record<string, unknown>
+  const snapshot: Record<string, string> = {}
+  for (const field of COMPARED_FIELDS)
+    snapshot[field] = canonical(record, field)
+  return createHash('sha256').update(JSON.stringify(snapshot)).digest('hex').slice(0, 16)
 }
 
-export async function appendRefreshPost(archiveRoot: string, site: string, id: number): Promise<void> {
-  const file = refreshPostsPath(archiveRoot)
-  await fs.mkdir(path.dirname(file), { recursive: true })
-  await fs.appendFile(file, `${JSON.stringify({ site: site.toLowerCase(), id })}\n`)
+export interface DeletionRecord {
+  id: number
+  contentKey?: string
 }
 
-export async function readRefreshPostKeys(archiveRoot: string): Promise<Set<string>> {
-  const keys = new Set<string>()
-  let text = ''
-  try {
-    text = await fs.readFile(refreshPostsPath(archiveRoot), 'utf8')
-  }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-      return keys
-    throw error
-  }
-  for (const line of text.split(/\r?\n/)) {
-    if (!line.trim())
+/**
+ * 删除记录要同时对上编号和字段内容。
+ * 没有 contentKey 的旧记录，只在还能对上已保存内容、或本地已经没有可对照的内容时命中。
+ */
+export function listedVersionDeleted(live: object, records: readonly DeletionRecord[], saved: readonly object[]): boolean {
+  if (records.length === 0)
+    return false
+  const specific = records.filter(record => record.contentKey)
+  if (specific.some(record => record.contentKey === contentKey(live)))
+    return true
+  for (const version of saved) {
+    if (changedListFields(live, version).length > 0)
       continue
-    try {
-      const row = JSON.parse(line) as { site?: unknown, id?: unknown }
-      if (typeof row.site === 'string' && typeof row.id === 'number' && Number.isInteger(row.id) && row.id >= 0)
-        keys.add(deletedPostKey(row.site, row.id))
-    }
-    catch {
-      // 忽略写到一半的最后一行
-    }
-  }
-  return keys
-}
-
-export async function removeRefreshPostKeys(archiveRoot: string, keys: ReadonlySet<string>): Promise<void> {
-  if (keys.size === 0)
-    return
-  const file = refreshPostsPath(archiveRoot)
-  let text = ''
-  try {
-    text = await fs.readFile(file, 'utf8')
-  }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-      return
-    throw error
-  }
-  const kept = text.split(/\r?\n/).filter((line) => {
-    if (!line.trim())
-      return false
-    try {
-      const row = JSON.parse(line) as { site?: unknown, id?: unknown }
-      if (typeof row.site !== 'string' || typeof row.id !== 'number')
-        return true
-      return !keys.has(deletedPostKey(row.site, row.id))
-    }
-    catch {
+    if (specific.some(record => record.contentKey === contentKey(version)))
       return true
-    }
-  })
-  if (kept.length === 0)
-    await fs.rm(file, { force: true })
-  else
-    await fs.writeFile(file, `${kept.join('\n')}\n`)
+  }
+  if (!records.some(record => !record.contentKey))
+    return false
+  if (saved.length === 0)
+    return true
+  return saved.some(version => changedListFields(live, version).length === 0)
 }

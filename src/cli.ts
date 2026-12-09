@@ -134,7 +134,7 @@ Options:
   --max-comment-pages <n>   comment pages per post (default: 200)
   --max-list-pages <n>      list pages per feed (default: 4000)
   --refresh                 ignore API caches (list caches only in posts and archive modes)
-  --incremental             add missing posts and refresh listed posts whose saved fields changed
+  --incremental             add missing posts; same id with changed fields is archived as a new post
   --posts-only              merge public posts and their images, skip comments
   --archive                 crawl public post images and build a deduplicated offline HTML page
   --no-media                skip media downloads

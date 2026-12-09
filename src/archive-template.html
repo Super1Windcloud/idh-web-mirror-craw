@@ -341,7 +341,7 @@
   const selected = new Set()
 
   function sourceKey(source) {
-    return source.site + '#' + source.id
+    return source.site + '#' + source.id + (source.contentKey ? '#' + source.contentKey : '')
   }
 
   function postKey(post) {
@@ -994,7 +994,9 @@
         const key = sourceKey(source)
         if (seen.has(key)) continue
         seen.add(key)
-        sources.push({ site: source.site, id: source.id })
+        sources.push(source.contentKey
+          ? { site: source.site, id: source.id, contentKey: source.contentKey }
+          : { site: source.site, id: source.id })
       }
     }
     setBusy(true, list.length === 1 ? '正在删除…' : '正在删除 ' + pack(list.length) + ' 篇…')

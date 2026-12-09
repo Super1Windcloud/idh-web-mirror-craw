@@ -4,14 +4,14 @@ import path from 'node:path'
 import process from 'node:process'
 import { archiveBuilderStamp } from './archive-builder-stamp.ts'
 import { comparePostImages, type CrawlOptions, type PostImageRecord, postTags, SiteCrawler, writeMergedPostImages } from './crawler.ts'
-import { deletedPostKey, readDeletedPostKeys, recordDeletedPosts } from './deleted-posts.ts'
+import { readDeletedPosts, recordDeletedPosts, type DeletedPost } from './deleted-posts.ts'
 import { archiveRootFor } from './incremental.ts'
-import { readRefreshPostKeys, removeRefreshPostKeys } from './post-list-change.ts'
+import { contentKey, DETAIL_NAME, savedPostResult } from './post-list-change.ts'
 import { hasSiteLogin, loginSites } from './login.ts'
 import { SiteAuthError } from './native-crawler.ts'
 
-interface ArchivePost extends PostImageRecord {
-  sources: Array<Pick<PostImageRecord, 'site' | 'id'>>
+interface ArchivePost extends Omit<PostImageRecord, 'contentKey'> {
+  sources: Array<Pick<PostImageRecord, 'site' | 'id' | 'contentKey'>>
   places?: string[]
   video?: boolean
 }
@@ -116,7 +116,14 @@ async function buildArchivePosts(posts: PostImageRecord[], outDir: string): Prom
         places.push(place)
       }
     }
-    deduplicated.push({ ...primary, images, tags, ...(places.length ? { places } : {}), ...(video ? { video: true } : {}), sources: group.map(({ site, id }) => ({ site, id })) })
+    const sources: ArchivePost['sources'] = []
+    for (const post of group) {
+      const key = post.contentKey ?? await sourceContentKey(outDir, post)
+      sources.push(key ? { site: post.site, id: post.id, contentKey: key } : { site: post.site, id: post.id })
+    }
+    const rest = { ...primary }
+    delete rest.contentKey
+    deduplicated.push({ ...rest, images, tags, ...(places.length ? { places } : {}), ...(video ? { video: true } : {}), sources })
   }
   return deduplicated
 }
@@ -125,18 +132,46 @@ function detailHasVideo(value: unknown): boolean {
   return Array.isArray(value) && value.some(item => typeof item === 'string' && item.trim() !== '')
 }
 
-async function archiveFields(outDir: string, post: PostImageRecord): Promise<{ tags: string[], places: string[], video: boolean }> {
-  const stored = (post.tags ?? []).map(tag => tag.trim()).filter(Boolean)
+async function sourceContentKey(outDir: string, post: PostImageRecord): Promise<string | undefined> {
+  const result = await readDetailResult(path.join(outDir, post.site, 'api', 'posts', `post_${post.id}.json`))
+  return result ? contentKey(result) : undefined
+}
+
+async function readDetailResult(file: string): Promise<Record<string, unknown> | null> {
   try {
-    const text = await fs.readFile(path.join(outDir, post.site, 'api', 'posts', `post_${post.id}.json`), 'utf8')
-    const parsed = JSON.parse(text) as { result?: { name?: unknown, age?: unknown, household?: unknown, service?: unknown, phone?: unknown, video?: unknown, topicInfo?: { topicName?: unknown } | null } }
-    const result = parsed.result ?? {}
-    const topicName = typeof result.topicInfo?.topicName === 'string' ? result.topicInfo.topicName.trim() : ''
-    return { tags: stored.length ? stored : postTags(result), places: topicName ? [topicName] : [], video: detailHasVideo(result.video) }
+    return savedPostResult(JSON.parse(await fs.readFile(file, 'utf8')))
   }
   catch {
-    return { tags: stored, places: [], video: false }
+    return null
   }
+}
+
+async function versionResult(outDir: string, post: PostImageRecord): Promise<Record<string, unknown> | null> {
+  const dir = path.join(outDir, post.site, 'api', 'posts')
+  const names = post.contentKey
+    ? [`post_${post.id}_${post.contentKey}.json`, `post_${post.id}.json`]
+    : [`post_${post.id}.json`]
+  for (const name of names) {
+    const result = await readDetailResult(path.join(dir, name))
+    if (!result)
+      continue
+    if (post.contentKey && contentKey(result) !== post.contentKey)
+      continue
+    return result
+  }
+  return null
+}
+
+async function archiveFields(outDir: string, post: PostImageRecord): Promise<{ tags: string[], places: string[], video: boolean }> {
+  const stored = (post.tags ?? []).map(tag => tag.trim()).filter(Boolean)
+  const result = await versionResult(outDir, post)
+  if (!result)
+    return { tags: stored, places: [], video: false }
+  const topic = result.topicInfo
+  const topicName = topic && typeof topic === 'object' && typeof (topic as { topicName?: unknown }).topicName === 'string'
+    ? (topic as { topicName: string }).topicName.trim()
+    : ''
+  return { tags: stored.length ? stored : postTags(result), places: topicName ? [topicName] : [], video: detailHasVideo(result.video) }
 }
 
 async function writeArchiveFiles(posts: PostImageRecord[], outDir: string, log: (message: string) => void): Promise<void> {
@@ -285,8 +320,17 @@ function hostRoots(outDir: string, archiveRoot: string, host: string): string[] 
   return roots
 }
 
-async function loadSitePosts(outDir: string, archiveRoot: string, host: string): Promise<Map<number, StoredPost>> {
-  const posts = new Map<number, StoredPost>()
+interface StoredVersion {
+  post: StoredPost
+  contentKey: string
+  original: boolean
+  file: string
+}
+
+async function loadSiteVersions(outDir: string, archiveRoot: string, host: string): Promise<StoredVersion[]> {
+  const versions: StoredVersion[] = []
+  const seen = new Set<string>()
+  const detailIds = new Set<number>()
   for (const root of hostRoots(outDir, archiveRoot, host)) {
     const detailDir = path.join(root, 'api', 'posts')
     let names: string[] = []
@@ -298,15 +342,22 @@ async function loadSitePosts(outDir: string, archiveRoot: string, host: string):
         throw error
     }
     for (const name of names) {
-      const match = /^post_(\d+)\.json$/.exec(name)
+      const match = DETAIL_NAME.exec(name)
       if (!match)
         continue
-      const id = Number(match[1])
-      if (posts.has(id))
+      const file = path.join(detailDir, name)
+      const post = await readStoredPost(file)
+      if (!post || post.id !== Number(match[1]))
         continue
-      const post = await readStoredPost(path.join(detailDir, name))
-      if (post)
-        posts.set(id, post)
+      const key = contentKey(post)
+      if (match[2] && match[2] !== key)
+        continue
+      const identity = `${post.id}#${key}`
+      if (seen.has(identity))
+        continue
+      seen.add(identity)
+      detailIds.add(post.id)
+      versions.push({ post, contentKey: key, original: !match[2], file })
     }
     let text = ''
     try {
@@ -321,15 +372,21 @@ async function loadSitePosts(outDir: string, archiveRoot: string, host: string):
         continue
       try {
         const post = JSON.parse(line) as StoredPost
-        if (typeof post.id === 'number' && !posts.has(post.id))
-          posts.set(post.id, post)
+        if (typeof post.id !== 'number' || detailIds.has(post.id))
+          continue
+        const key = contentKey(post)
+        const identity = `${post.id}#${key}`
+        if (seen.has(identity))
+          continue
+        seen.add(identity)
+        versions.push({ post, contentKey: key, original: true, file: path.join(root, 'posts.jsonl') })
       }
       catch {
         // ignore a truncated trailing line
       }
     }
   }
-  return posts
+  return versions
 }
 
 function normalizeMedia(value: unknown): string | null {
@@ -377,9 +434,28 @@ async function postRecord(archiveRoot: string, outDir: string, host: string, pos
   }
 }
 
+function mergedIdentity(post: PostImageRecord): string {
+  const base = `${post.site.toLowerCase()}#${post.id}`
+  return post.contentKey ? `${base}#${post.contentKey}` : base
+}
+
+function rowIsDeleted(post: PostImageRecord, records: readonly DeletedPost[]): boolean {
+  const mine = records.filter(record => record.site.toLowerCase() === post.site.toLowerCase() && record.id === post.id)
+  if (post.contentKey && mine.some(record => record.contentKey === post.contentKey))
+    return true
+  return !post.contentKey && mine.some(record => !record.contentKey)
+}
+
+function versionIsDeleted(version: StoredVersion, site: string, records: readonly DeletedPost[]): boolean {
+  const mine = records.filter(record => record.site.toLowerCase() === site && record.id === version.post.id)
+  if (mine.some(record => record.contentKey === version.contentKey))
+    return true
+  return version.original && mine.some(record => !record.contentKey)
+}
+
 export async function publishIncrementalArchive(sites: string[], options: CrawlOptions): Promise<void> {
   const archiveRoot = archiveRootFor(options.outDir)
-  const deleted = await readDeletedPostKeys(options.outDir)
+  const deleted = await readDeletedPosts(options.outDir)
   const mergedPath = path.join(archiveRoot, 'posts-merged.jsonl')
   let mergedText = ''
   try {
@@ -402,68 +478,44 @@ export async function publishIncrementalArchive(sites: string[], options: CrawlO
       // ignore a truncated trailing line
     }
   }
-  const refreshKeys = await readRefreshPostKeys(archiveRoot)
-  const kept = existing.filter(post => !deleted.has(deletedPostKey(post.site, post.id)))
-  const known = new Set(kept.map(post => deletedPostKey(post.site, post.id)))
+  const kept = existing.filter(post => !rowIsDeleted(post, deleted))
+  const present = new Set(kept.map(mergedIdentity))
   const added: PostImageRecord[] = []
-  const replaced = new Map<string, PostImageRecord | undefined>()
   for (const site of new Set(sites.map(value => value.toLowerCase()))) {
-    const posts = await loadSitePosts(options.outDir, archiveRoot, site)
-    for (const post of posts.values()) {
-      if (typeof post.id !== 'number')
+    for (const version of await loadSiteVersions(options.outDir, archiveRoot, site)) {
+      if (typeof version.post.id !== 'number' || versionIsDeleted(version, site, deleted))
         continue
-      const key = deletedPostKey(site, post.id)
-      if (deleted.has(key))
+      const versionKey = `${site}#${version.post.id}#${version.contentKey}`
+      const legacyKey = `${site}#${version.post.id}`
+      if (present.has(versionKey) || (version.original && present.has(legacyKey)))
         continue
-      const record = refreshKeys.has(key) || !known.has(key) ? await postRecord(archiveRoot, options.outDir, site, post) : null
-      if (known.has(key)) {
-        if (refreshKeys.has(key))
-          replaced.set(key, record ?? undefined)
-        continue
-      }
+      const record = await postRecord(archiveRoot, options.outDir, site, version.post)
       if (!record)
         continue
-      for (const root of hostRoots(options.outDir, archiveRoot, site)) {
-        await copyIfAbsent(
-          path.join(root, 'api', 'posts', `post_${record.id}.json`),
-          path.join(archiveRoot, site, 'api', 'posts', `post_${record.id}.json`),
-        )
-      }
-      known.add(key)
-      added.push(record)
+      const target = path.join(archiveRoot, site, 'api', 'posts', version.original
+        ? `post_${record.id}.json`
+        : `post_${record.id}_${version.contentKey}.json`)
+      if (path.basename(version.file) !== 'posts.jsonl')
+        await copyIfAbsent(version.file, target)
+      present.add(versionKey)
+      added.push({ ...record, contentKey: version.contentKey })
     }
   }
-  const applied = new Set<string>()
-  const keptCurrent: PostImageRecord[] = []
-  for (const post of kept) {
-    const key = deletedPostKey(post.site, post.id)
-    if (!replaced.has(key)) {
-      keptCurrent.push(post)
-      continue
-    }
-    applied.add(key)
-    const next = replaced.get(key)
-    if (next)
-      keptCurrent.push(next)
-  }
-  for (const key of refreshKeys) {
-    if (deleted.has(key))
-      applied.add(key)
-  }
-  if (added.length === 0 && applied.size === 0 && kept.length === existing.length) {
+  if (added.length === 0 && kept.length === existing.length) {
     options.log(`archive unchanged -> ${path.join(archiveRoot, 'index.html')}`)
     return
   }
-  await writeArchiveFiles([...keptCurrent, ...added], archiveRoot, options.log)
-  await removeRefreshPostKeys(archiveRoot, applied)
+  await writeArchiveFiles([...kept, ...added], archiveRoot, options.log)
 }
 
 export interface ArchiveSource {
   site: string
   id: number
+  contentKey?: string
 }
 
 const SOURCE_SITE = /^[a-z0-9.-]+$/
+const SOURCE_KEY = /^[0-9a-f]{16}$/
 
 function assertInside(root: string, candidate: string): string {
   const resolvedRoot = path.resolve(root)
@@ -496,7 +548,7 @@ async function writeAtomic(file: string, content: string): Promise<void> {
 }
 
 function sourceKey(source: ArchiveSource): string {
-  return `${source.site}#${source.id}`
+  return source.contentKey ? `${source.site}#${source.id}#${source.contentKey}` : `${source.site}#${source.id}`
 }
 
 function parseSources(sources: ArchiveSource[]): Map<string, ArchiveSource> {
@@ -504,31 +556,67 @@ function parseSources(sources: ArchiveSource[]): Map<string, ArchiveSource> {
   for (const source of sources) {
     if (!source || typeof source.site !== 'string' || !SOURCE_SITE.test(source.site) || !Number.isInteger(source.id) || source.id < 0)
       throw new Error('Invalid archive source')
-    unique.set(sourceKey(source), { site: source.site, id: source.id })
+    if (source.contentKey !== undefined && (typeof source.contentKey !== 'string' || !SOURCE_KEY.test(source.contentKey)))
+      throw new Error('Invalid archive source')
+    unique.set(sourceKey(source), {
+      site: source.site,
+      id: source.id,
+      ...(source.contentKey ? { contentKey: source.contentKey } : {}),
+    })
   }
   return unique
 }
 
-async function detailMediaPaths(outDir: string, source: ArchiveSource): Promise<string[]> {
-  const detail = path.join(outDir, source.site, 'api', 'posts', `post_${source.id}.json`)
-  let text: string
+async function sourceRemoves(root: string, post: PostImageRecord, requested: Map<string, ArchiveSource>): Promise<boolean> {
+  for (const source of requested.values()) {
+    if (post.site !== source.site || post.id !== source.id)
+      continue
+    if (!source.contentKey)
+      return true
+    const key = post.contentKey ?? await sourceContentKey(root, post)
+    if (key === source.contentKey)
+      return true
+  }
+  return false
+}
+
+async function matchingDetailFiles(root: string, source: ArchiveSource): Promise<string[]> {
+  const dir = path.join(root, source.site, 'api', 'posts')
+  let names: string[] = []
   try {
-    text = await fs.readFile(detail, 'utf8')
+    names = await fs.readdir(dir)
   }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT')
       return []
     throw error
   }
-  const parsed = JSON.parse(text) as { result?: { media?: unknown } }
-  const media = parsed.result?.media
+  const files: string[] = []
+  for (const name of names) {
+    const match = DETAIL_NAME.exec(name)
+    if (!match || Number(match[1]) !== source.id)
+      continue
+    const file = path.join(dir, name)
+    if (!source.contentKey) {
+      files.push(file)
+      continue
+    }
+    const result = await readDetailResult(file)
+    if (result && contentKey(result) === source.contentKey)
+      files.push(file)
+  }
+  return files
+}
+
+function mediaPathsFromResult(site: string, result: Record<string, unknown> | null): string[] {
+  const media = result?.media
   if (!Array.isArray(media))
     return []
   const paths: string[] = []
   for (const value of media) {
     if (typeof value !== 'string' || !value.startsWith('/api/'))
       continue
-    paths.push(path.join(source.site, 'media', value.replace(/^\/+/, '')))
+    paths.push(path.join(site, 'media', value.replace(/^\/+/, '')))
   }
   return paths
 }
@@ -568,7 +656,7 @@ export async function deleteArchivePosts(outDir: string, sources: ArchiveSource[
     if (!line)
       continue
     const post = JSON.parse(line) as PostImageRecord
-    if (requested.has(sourceKey(post)))
+    if (await sourceRemoves(root, post, requested))
       removedPosts.push(post)
     else {
       keptLines.push(line)
@@ -590,9 +678,14 @@ export async function deleteArchivePosts(outDir: string, sources: ArchiveSource[
         imagePaths.add(image.path)
     }
   }
+  const detailFiles = new Map<string, string[]>()
   for (const source of requested.values()) {
-    for (const mediaPath of await detailMediaPaths(root, source))
-      imagePaths.add(mediaPath)
+    const files = await matchingDetailFiles(root, source)
+    detailFiles.set(sourceKey(source), files)
+    for (const file of files) {
+      for (const mediaPath of mediaPathsFromResult(source.site, await readDetailResult(file)))
+        imagePaths.add(mediaPath)
+    }
   }
   const filesToDelete: string[] = []
   for (const imagePath of imagePaths) {
@@ -603,18 +696,8 @@ export async function deleteArchivePosts(outDir: string, sources: ArchiveSource[
 
   const present: ArchiveSource[] = []
   for (const source of requested.values()) {
-    const inMerged = removedPosts.some(post => post.site === source.site && post.id === source.id)
-    const detail = path.join(root, source.site, 'api', 'posts', `post_${source.id}.json`)
-    let hasDetail = false
-    try {
-      await fs.access(assertInside(root, detail))
-      hasDetail = true
-    }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
-        throw error
-    }
-    if (inMerged || hasDetail)
+    const inMerged = removedPosts.some(post => post.site === source.site && post.id === source.id && (!source.contentKey || !post.contentKey || post.contentKey === source.contentKey))
+    if (inMerged || (detailFiles.get(sourceKey(source)) ?? []).length > 0)
       present.push(source)
   }
   if (present.length === 0)
@@ -636,14 +719,37 @@ export async function deleteArchivePosts(outDir: string, sources: ArchiveSource[
     await writeAtomic(mergedPath, previousMerged).catch(() => {})
     throw error
   }
-  await recordDeletedPosts(root, present)
+  const tombstones: Array<{ site: string; id: number; contentKey?: string }> = []
+  for (const source of present) {
+    const files = detailFiles.get(sourceKey(source)) ?? []
+    if (source.contentKey) {
+      tombstones.push(source)
+      continue
+    }
+    let keyed = false
+    for (const file of files) {
+      const result = await readDetailResult(file)
+      if (!result)
+        continue
+      tombstones.push({ site: source.site, id: source.id, contentKey: contentKey(result) })
+      keyed = true
+    }
+    if (!keyed)
+      tombstones.push({ site: source.site, id: source.id })
+  }
+  await recordDeletedPosts(root, tombstones)
 
   const removedBySite = new Map<string, Set<number>>()
   for (const source of present) {
+    if (keptPosts.some(post => post.site === source.site && post.id === source.id))
+      continue
     const ids = removedBySite.get(source.site) ?? new Set<number>()
     ids.add(source.id)
     removedBySite.set(source.site, ids)
-    await fs.rm(assertInside(root, path.join(root, source.site, 'api', 'posts', `post_${source.id}.json`)), { force: true })
+  }
+  for (const source of present) {
+    for (const file of detailFiles.get(sourceKey(source)) ?? [])
+      await fs.rm(assertInside(root, file), { force: true })
   }
   for (const file of filesToDelete)
     await fs.rm(file, { force: true })

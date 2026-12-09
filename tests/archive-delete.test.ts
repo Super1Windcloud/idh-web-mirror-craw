@@ -5,6 +5,7 @@ import { expect, test } from 'vitest'
 import { archiveBuilderStamp, ArchiveBuilderStaleError } from '../src/archive-builder-stamp.ts'
 import { deleteArchivePosts } from '../src/archive.ts'
 import { readDeletedPostKeys, recordDeletedPosts } from '../src/deleted-posts.ts'
+import { contentKey } from '../src/post-list-change.ts'
 
 async function fixture(): Promise<string> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-delete-'))
@@ -104,6 +105,39 @@ test('deleteArchivePosts rejects a path outside the archive before changing file
     expect(await fs.readFile(path.join(root, 'idh166.com', 'api', 'posts', 'post_2.json'), 'utf8')).toContain('"id":2')
     expect(await fs.readFile(mergedPath, 'utf8')).toContain(before.trim().split('\n')[1])
     await expect(fs.access(path.join(root, 'deleted-posts.jsonl'))).rejects.toThrow()
+  }
+  finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('deleteArchivePosts removes one content version and keeps the other', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-delete-version-'))
+  const oldPost = { id: 7, content: 'old body', media: [] as string[] }
+  const nextPost = { id: 7, content: 'new body', media: [] as string[] }
+  const oldKey = contentKey(oldPost)
+  const nextKey = contentKey(nextPost)
+  const detailDir = path.join(root, 'idh166.com', 'api', 'posts')
+  try {
+    await fs.mkdir(detailDir, { recursive: true })
+    await fs.writeFile(path.join(detailDir, 'post_7.json'), JSON.stringify({ result: oldPost }))
+    await fs.writeFile(path.join(detailDir, `post_7_${nextKey}.json`), JSON.stringify({ result: nextPost }))
+    const posts = [
+      { site: 'idh166.com', id: 7, contentKey: oldKey, createTime: '2026-12-02 10:00:00', title: 'old', content: 'old body', images: [] },
+      { site: 'idh166.com', id: 7, contentKey: nextKey, createTime: '2026-12-08 10:00:00', title: 'new', content: 'new body', images: [] },
+    ]
+    await fs.writeFile(path.join(root, 'posts-merged.jsonl'), posts.map(post => JSON.stringify(post)).join('\n') + '\n')
+    await fs.writeFile(path.join(root, 'index.html'), '<html></html>')
+    const removed = await deleteArchivePosts(root, [{ site: 'idh166.com', id: 7, contentKey: nextKey }])
+    expect(removed).toEqual([{ site: 'idh166.com', id: 7, contentKey: nextKey }])
+    const merged = await fs.readFile(path.join(root, 'posts-merged.jsonl'), 'utf8')
+    expect(merged).toContain('old body')
+    expect(merged).not.toContain('new body')
+    expect(await fs.readFile(path.join(detailDir, 'post_7.json'), 'utf8')).toContain('old body')
+    await expect(fs.access(path.join(detailDir, `post_7_${nextKey}.json`))).rejects.toThrow()
+    const deleted = await fs.readFile(path.join(root, 'deleted-posts.jsonl'), 'utf8')
+    expect(deleted).toContain(`"contentKey":"${nextKey}"`)
+    expect(deleted).not.toContain(`"contentKey":"${oldKey}"`)
   }
   finally {
     await fs.rm(root, { recursive: true, force: true })

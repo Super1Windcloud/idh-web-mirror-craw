@@ -7,10 +7,14 @@ export interface DeletedPost {
   site: string
   id: number
   deletedAt: string
+  contentKey?: string
 }
 
-export function deletedPostKey(site: string, id: number): string {
-  return `${site.toLowerCase()}#${id}`
+const CONTENT_KEY = /^[0-9a-f]{16}$/
+
+export function deletedPostKey(site: string, id: number, contentKey?: string): string {
+  const base = `${site.toLowerCase()}#${id}`
+  return contentKey ? `${base}#${contentKey}` : base
 }
 
 async function readDeletedFile(filePath: string): Promise<DeletedPost[]> {
@@ -32,10 +36,12 @@ async function readDeletedFile(filePath: string): Promise<DeletedPost[]> {
       const id = row.id
       if (typeof row.site !== 'string' || typeof id !== 'number' || !Number.isInteger(id) || id < 0)
         continue
+      const contentKey = typeof row.contentKey === 'string' && CONTENT_KEY.test(row.contentKey) ? row.contentKey : undefined
       posts.push({
         site: row.site,
         id,
         deletedAt: typeof row.deletedAt === 'string' ? row.deletedAt : '',
+        ...(contentKey ? { contentKey } : {}),
       })
     }
     catch {
@@ -53,28 +59,34 @@ export function deletedPostFiles(outDir: string): string[] {
   ]
 }
 
+export async function readDeletedPosts(outDir: string): Promise<DeletedPost[]> {
+  const posts: DeletedPost[] = []
+  for (const file of deletedPostFiles(outDir))
+    posts.push(...await readDeletedFile(file))
+  return posts
+}
+
 export async function readDeletedPostKeys(outDir: string): Promise<Set<string>> {
   const keys = new Set<string>()
-  for (const file of deletedPostFiles(outDir)) {
-    for (const post of await readDeletedFile(file))
-      keys.add(deletedPostKey(post.site, post.id))
-  }
+  for (const post of await readDeletedPosts(outDir))
+    keys.add(deletedPostKey(post.site, post.id, post.contentKey))
   return keys
 }
 
-export async function recordDeletedPosts(outDir: string, sources: Array<{ site: string; id: number }>): Promise<void> {
+export async function recordDeletedPosts(outDir: string, sources: Array<{ site: string; id: number; contentKey?: string }>): Promise<void> {
   if (sources.length === 0)
     return
   const file = path.join(path.resolve(outDir), DELETED_POSTS_FILE)
-  const existing = new Set((await readDeletedFile(file)).map(post => deletedPostKey(post.site, post.id)))
+  const existing = new Set((await readDeletedFile(file)).map(post => deletedPostKey(post.site, post.id, post.contentKey)))
   const deletedAt = new Date().toISOString()
   const lines: string[] = []
   for (const source of sources) {
-    const key = deletedPostKey(source.site, source.id)
+    const contentKey = source.contentKey && CONTENT_KEY.test(source.contentKey) ? source.contentKey : undefined
+    const key = deletedPostKey(source.site, source.id, contentKey)
     if (existing.has(key))
       continue
     existing.add(key)
-    lines.push(JSON.stringify({ site: source.site, id: source.id, deletedAt }))
+    lines.push(JSON.stringify({ site: source.site, id: source.id, ...(contentKey ? { contentKey } : {}), deletedAt }))
   }
   if (lines.length === 0)
     return
