@@ -28,6 +28,7 @@
     "check-tokens": "node src/check-tokens.ts",
     "list-pages": "node src/list-pages.ts",
     "refresh-tokens": "node src/refresh-tokens.ts",
+    "schedule-crawl": "node src/schedule-crawl.ts",
     "crawl": "node src/cli.ts",
     "crawl:incremental": "node src/cli.ts --incremental --out data",
     "crawl:posts": "node src/cli.ts --posts-only --refresh",

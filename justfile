@@ -37,6 +37,10 @@ list-pages *args:
 refresh-tokens *args:
     npm run refresh-tokens -- {{args}}
 
+# 登记 Windows 计划任务：明天 09:00 起每天执行增量归档。--show 查看，--remove 删除
+schedule-crawl *args:
+    npm run schedule-crawl -- {{args}}
+
 # 全量抓取列表、详情、评论和媒体到 CRAWL_OUT_DIR（默认 data），重复执行续爬
 crawl *args:
     npm run crawl -- {{args}}
