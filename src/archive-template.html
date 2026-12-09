@@ -31,18 +31,24 @@
   }
   *, *::before, *::after { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  body { margin: 0; min-height: 100vh; color: var(--ink); background: var(--paper); }
+  html, body { height: 100%; overflow: hidden; }
+  body { margin: 0; color: var(--ink); background: var(--paper); }
   a { color: var(--accent); }
   a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 3px;
   }
   .container { max-width: 1180px; margin: auto; padding: 0 28px; }
-  main.container { padding-block: 0 32px; }
+  main.container {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+    padding-block: 0;
+  }
   .filters {
-    position: sticky;
-    top: 0;
-    z-index: 4;
+    flex: none;
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(280px, .9fr);
     gap: 14px;
@@ -65,14 +71,15 @@
   input, select { width: 100%; padding: 9px 11px; }
   input[type="checkbox"] { width: 1.05rem; min-width: 1.05rem; height: 1.05rem; min-height: 1.05rem; padding: 0; accent-color: var(--accent); }
   input::placeholder { color: var(--muted); opacity: 1; }
-  .bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: -4px 0 14px; }
+  .bulk { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 10px; }
   .choice { display: flex; align-items: center; gap: 6px; width: auto; min-height: 42px; color: var(--ink); }
   .bulk button, .card-bar button { padding: 8px 12px; }
   button.danger { color: var(--danger); }
   .card-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
   .card-bar .danger { min-height: 34px; padding: 4px 10px; }
   article[data-selected="true"] { box-shadow: inset 0 0 0 2px var(--accent); }
-  .status { color: var(--muted); margin: 17px 0; font-size: .92rem; }
+  .status { flex: none; color: var(--muted); margin: 12px 0; font-size: .92rem; }
+  .feed { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding-bottom: 32px; }
   .posts { display: grid; align-items: start; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 15px; }
   article { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; min-width: 0; }
   button.shot {
@@ -113,7 +120,7 @@
   .expand { color: var(--accent); border: 0; padding: 0; min-height: 34px; display: block; margin: 8px 0 -4px; background: none; font-size: .87rem; font-weight: 600; }
   button { cursor: pointer; }
   button:disabled { color: var(--muted); opacity: .52; cursor: default; }
-  body[data-busy='true'], body[data-viewer='true'], body[data-dialog='true'] { overflow: hidden; }
+  body[data-busy='true'] .feed, body[data-viewer='true'] .feed, body[data-dialog='true'] .feed { overflow: hidden; }
   #busy {
     position: fixed;
     inset: 0;
@@ -258,9 +265,11 @@
     <button type="button" id="clear-selected">取消选择</button>
     <button type="button" id="delete-selected" class="danger" title="快捷键 Delete" disabled>删除所选</button>
   </div>
-  <p class="empty" id="empty" hidden>没有符合条件的帖子。</p>
-  <section class="posts" id="posts" aria-label="帖子"></section>
-  <div id="more" aria-hidden="true"></div>
+  <div class="feed" id="feed">
+    <p class="empty" id="empty" hidden>没有符合条件的帖子。</p>
+    <section class="posts" id="posts" aria-label="帖子"></section>
+    <div id="more" aria-hidden="true"></div>
+  </div>
 </main>
 <div id="viewer" hidden role="dialog" aria-modal="true" aria-label="图片预览">
   <img id="viewer-image" alt="">
@@ -294,6 +303,7 @@
   const filterKind = document.querySelector('#filter-kind')
   const filterValue = document.querySelector('#filter-value')
   const status = document.querySelector('#status')
+  const feed = document.querySelector('#feed')
   const gallery = document.querySelector('#posts')
   const empty = document.querySelector('#empty')
   const more = document.querySelector('#more')
@@ -882,7 +892,7 @@
       return
     filling = true
     try {
-      while (rendered < shown.length && more.getBoundingClientRect().top < window.innerHeight + 800) {
+      while (rendered < shown.length && more.getBoundingClientRect().top < feed.getBoundingClientRect().bottom + 800) {
         const next = shown.slice(rendered, rendered + batchSize)
         if (!next.length)
           break
@@ -908,7 +918,7 @@
       rendered = 0
       gallery.replaceChildren()
       more.hidden = false
-      window.scrollTo(0, 0)
+      feed.scrollTop = 0
       fill()
       return
     }
@@ -966,7 +976,7 @@
   new IntersectionObserver((entries) => {
     if (entries.some(entry => entry.isIntersecting))
       fill()
-  }, { rootMargin: '800px' }).observe(more)
+  }, { root: feed, rootMargin: '800px' }).observe(more)
   refreshShown(true)
 </script>
 </html>
