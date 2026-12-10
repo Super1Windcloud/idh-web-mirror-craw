@@ -41,6 +41,10 @@ refresh-tokens *args:
 schedule *args:
     npm run schedule-crawl -- {{ args }}
 
+# 登记 Windows 计划任务：下一个 09:00 起每天核对删除记录的 contentKey，并删除没有 contentKey 的记录
+schedule-deleted-content-key *args:
+    npm run schedule-deleted-content-key -- {{ args }}
+
 # 全量抓取列表、详情、评论和媒体到 CRAWL_OUT_DIR（默认 data），重复执行续爬
 crawl *args:
     npm run crawl -- {{ args }}

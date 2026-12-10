@@ -17,7 +17,7 @@ export function deletedPostKey(site: string, id: number, contentKey?: string): s
   return contentKey ? `${base}#${contentKey}` : base
 }
 
-async function readDeletedFile(filePath: string): Promise<DeletedPost[]> {
+export async function readDeletedPostFile(filePath: string): Promise<DeletedPost[]> {
   let text: string
   try {
     text = await fs.readFile(filePath, 'utf8')
@@ -62,7 +62,7 @@ export function deletedPostFiles(outDir: string): string[] {
 export async function readDeletedPosts(outDir: string): Promise<DeletedPost[]> {
   const posts: DeletedPost[] = []
   for (const file of deletedPostFiles(outDir))
-    posts.push(...await readDeletedFile(file))
+    posts.push(...await readDeletedPostFile(file))
   return posts
 }
 
@@ -77,7 +77,7 @@ export async function recordDeletedPosts(outDir: string, sources: Array<{ site: 
   if (sources.length === 0)
     return
   const file = path.join(path.resolve(outDir), DELETED_POSTS_FILE)
-  const existing = new Set((await readDeletedFile(file)).map(post => deletedPostKey(post.site, post.id, post.contentKey)))
+  const existing = new Set((await readDeletedPostFile(file)).map(post => deletedPostKey(post.site, post.id, post.contentKey)))
   const deletedAt = new Date().toISOString()
   const lines: string[] = []
   for (const source of sources) {

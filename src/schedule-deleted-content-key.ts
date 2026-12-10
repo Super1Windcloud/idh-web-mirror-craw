@@ -1,0 +1,92 @@
+import { createWriteStream } from 'node:fs'
+import { mkdir } from 'node:fs/promises'
+import path from 'node:path'
+import process from 'node:process'
+import { fileURLToPath } from 'node:url'
+import { pruneDeletedContentKeys } from './deleted-content-key.ts'
+import { formatShanghai, nextDailyRun, parseScheduleArgs, taskBoundary, type DailyClock } from './schedule-crawl.ts'
+import { registerDailyTask, removeDailyTask, showDailyTask } from './windows-daily-task.ts'
+
+export const DELETED_CONTENT_KEY_TASK = 'idh-deleted-content-key'
+
+function projectRoot(): string {
+  return fileURLToPath(new URL('..', import.meta.url))
+}
+
+async function installTask(clock: DailyClock): Promise<void> {
+  const root = projectRoot()
+  const start = nextDailyRun(new Date(), clock)
+  const next = await registerDailyTask({
+    taskName: DELETED_CONTENT_KEY_TASK,
+    description: '每天 09:00 核对删除记录的 contentKey，并删除没有 contentKey 的记录',
+    root,
+    entryScript: path.join(root, 'src', 'schedule-deleted-content-key.ts'),
+    boundary: taskBoundary(start),
+    executionHours: 1,
+  })
+  console.log(`已登记计划任务 ${DELETED_CONTENT_KEY_TASK}`)
+  console.log(`首次执行: ${formatShanghai(start)}（北京时间），之后每天 ${String(clock.hour).padStart(2, '0')}:${String(clock.minute).padStart(2, '0')}`)
+  console.log(`计划任务下次运行: ${next}`)
+  console.log('核对 data/authenticated/deleted-posts.jsonl。没有 contentKey 的记录会从该文件删除。帖子详情、媒体和列表缓存不动。')
+  console.log('日志追加到 data/schedule-deleted-content-key.log')
+  console.log('用户未登录时任务不会启动；错过 09:00 后，下次登录会补跑。')
+}
+
+async function runPrune(): Promise<number> {
+  const root = projectRoot()
+  const archiveDir = path.join(root, 'data', 'authenticated')
+  const logPath = path.join(root, 'data', 'schedule-deleted-content-key.log')
+  await mkdir(path.dirname(logPath), { recursive: true })
+  const log = createWriteStream(logPath, { flags: 'a' })
+  const write = (line: string) => {
+    console.log(line)
+    log.write(`${line}\n`)
+  }
+  write(`[${new Date().toISOString()}] 开始核对 deleted-posts.jsonl`)
+  let code = 0
+  try {
+    const audit = await pruneDeletedContentKeys(archiveDir)
+    write(`有效 ${audit.valid}，无法对照 ${audit.unverified}，对不上 ${audit.mismatched}，删除无 contentKey ${audit.removed.length}`)
+    for (const post of audit.removed)
+      write(`已删除 ${post.site}#${post.id}`)
+    write(audit.rewritten ? '已写回 deleted-posts.jsonl' : '文件未改')
+  }
+  catch (error) {
+    code = 1
+    write(error instanceof Error ? error.message : '核对删除记录失败')
+  }
+  write(`[${new Date().toISOString()}] 结束 exit=${code}`)
+  await new Promise((resolve, reject) => {
+    log.end(() => resolve(undefined))
+    log.on('error', reject)
+  })
+  return code
+}
+
+async function main(): Promise<void> {
+  const options = parseScheduleArgs(process.argv.slice(2))
+  if (options.help) {
+    console.log('Usage: npm run schedule-deleted-content-key -- [--run] [--show] [--remove] [--hour 9] [--minute 0]')
+    return
+  }
+  if (options.remove) {
+    await removeDailyTask(DELETED_CONTENT_KEY_TASK)
+    console.log(`已删除计划任务 ${DELETED_CONTENT_KEY_TASK}`)
+    return
+  }
+  if (options.show) {
+    console.log(await showDailyTask(DELETED_CONTENT_KEY_TASK))
+    return
+  }
+  if (options.run) {
+    process.exitCode = await runPrune()
+    return
+  }
+  await installTask(options.clock)
+}
+
+if (import.meta.main)
+  main().catch((error: unknown) => {
+    console.error(error instanceof Error ? error.message : '登记删除记录核对定时任务失败')
+    process.exitCode = 1
+  })

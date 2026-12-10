@@ -4,11 +4,12 @@ import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
+import { registerDailyTask, removeDailyTask, showDailyTask } from './windows-daily-task.ts'
 
 export const CRAWL_TASK_NAME = 'idh-crawl-incremental'
 const TIME_ZONE = 'Asia/Shanghai'
 
-interface Clock {
+export interface DailyClock {
   hour: number
   minute: number
 }
@@ -58,11 +59,20 @@ export function zonedDateTime(year: number, month: number, day: number, hour: nu
 }
 
 /** 注册时刻的「明天」09:00。当天即使还没到 9 点也不跑。 */
-export function firstDailyRun(now: Date, clock: Clock, timeZone = TIME_ZONE): Date {
+export function firstDailyRun(now: Date, clock: DailyClock, timeZone = TIME_ZONE): Date {
   const today = zonedParts(now, timeZone)
   const noon = zonedDateTime(today.year, today.month, today.day, 12, 0, timeZone)
   const tomorrow = zonedParts(new Date(noon.getTime() + 24 * 60 * 60 * 1000), timeZone)
   return zonedDateTime(tomorrow.year, tomorrow.month, tomorrow.day, clock.hour, clock.minute, timeZone)
+}
+
+/** 下一个 09:00。当前时刻还没到点则是今天，已经到点或过了则是明天。 */
+export function nextDailyRun(now: Date, clock: DailyClock, timeZone = TIME_ZONE): Date {
+  const today = zonedParts(now, timeZone)
+  const todayRun = zonedDateTime(today.year, today.month, today.day, clock.hour, clock.minute, timeZone)
+  if (todayRun.getTime() > now.getTime())
+    return todayRun
+  return firstDailyRun(now, clock, timeZone)
 }
 
 export function formatShanghai(date: Date): string {
@@ -79,7 +89,7 @@ function projectRoot(): string {
   return fileURLToPath(new URL('..', import.meta.url))
 }
 
-function parseArgs(argv: string[]): { run: boolean, remove: boolean, show: boolean, help: boolean, clock: Clock } {
+export function parseScheduleArgs(argv: string[]): { run: boolean, remove: boolean, show: boolean, help: boolean, clock: DailyClock } {
   let run = false
   let remove = false
   let show = false
@@ -113,48 +123,17 @@ function parseArgs(argv: string[]): { run: boolean, remove: boolean, show: boole
   return { run, remove, show, help, clock: { hour, minute } }
 }
 
-function psString(value: string): string {
-  return `'${value.replaceAll('\'', '\'\'')}'`
-}
-
-function runPowerShell(script: string): Promise<string> {
-  const encoded = Buffer.from(script, 'utf16le').toString('base64')
-  return new Promise((resolve, reject) => {
-    const child = spawn('pwsh', ['-NoLogo', '-NoProfile', '-EncodedCommand', encoded], { windowsHide: true })
-    let stdout = ''
-    let stderr = ''
-    child.stdout.on('data', (chunk: Buffer) => {
-      stdout += chunk.toString()
-    })
-    child.stderr.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString()
-    })
-    child.on('error', reject)
-    child.on('close', (code) => {
-      if (code !== 0)
-        reject(new Error((stderr || stdout).trim() || `pwsh 退出码 ${code}`))
-      else
-        resolve(stdout.trim())
-    })
-  })
-}
-
-async function installTask(clock: Clock): Promise<void> {
+async function installTask(clock: DailyClock): Promise<void> {
   const root = projectRoot()
   const start = firstDailyRun(new Date(), clock)
-  const boundary = taskBoundary(start)
-  const script = path.join(root, 'src', 'schedule-crawl.ts')
-  const argument = psString(`${script} --run`)
-  const command = `
-$ErrorActionPreference = 'Stop'
-$action = New-ScheduledTaskAction -Execute ${psString(process.execPath)} -Argument ${argument} -WorkingDirectory ${psString(root)}
-$trigger = New-ScheduledTaskTrigger -Daily -At ${psString(boundary)}
-$trigger.StartBoundary = ${psString(boundary)}
-$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 12)
-Register-ScheduledTask -TaskName ${psString(CRAWL_TASK_NAME)} -Description '每天 09:00 执行增量归档，等同 just crawl-incremental' -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
-Get-ScheduledTaskInfo -TaskName ${psString(CRAWL_TASK_NAME)} | ForEach-Object { $_.NextRunTime.ToString('yyyy-MM-dd HH:mm:ss') }
-`
-  const next = await runPowerShell(command)
+  const next = await registerDailyTask({
+    taskName: CRAWL_TASK_NAME,
+    description: '每天 09:00 执行增量归档，等同 just crawl-incremental',
+    root,
+    entryScript: path.join(root, 'src', 'schedule-crawl.ts'),
+    boundary: taskBoundary(start),
+    executionHours: 12,
+  })
   console.log(`已登记计划任务 ${CRAWL_TASK_NAME}`)
   console.log(`首次执行: ${formatShanghai(start)}（北京时间），之后每天 ${String(clock.hour).padStart(2, '0')}:${String(clock.minute).padStart(2, '0')}`)
   console.log(`计划任务下次运行: ${next}`)
@@ -163,17 +142,11 @@ Get-ScheduledTaskInfo -TaskName ${psString(CRAWL_TASK_NAME)} | ForEach-Object { 
 }
 
 async function showTask(): Promise<void> {
-  const output = await runPowerShell(`
-$ErrorActionPreference = 'Stop'
-$info = Get-ScheduledTaskInfo -TaskName ${psString(CRAWL_TASK_NAME)}
-$task = Get-ScheduledTask -TaskName ${psString(CRAWL_TASK_NAME)}
-'{0} state={1} next={2}' -f $task.TaskName, $task.State, $info.NextRunTime.ToString('yyyy-MM-dd HH:mm:ss')
-`)
-  console.log(output)
+  console.log(await showDailyTask(CRAWL_TASK_NAME))
 }
 
 async function removeTask(): Promise<void> {
-  await runPowerShell(`Unregister-ScheduledTask -TaskName ${psString(CRAWL_TASK_NAME)} -Confirm:$false`)
+  await removeDailyTask(CRAWL_TASK_NAME)
   console.log(`已删除计划任务 ${CRAWL_TASK_NAME}`)
 }
 
@@ -211,7 +184,7 @@ async function runCrawl(): Promise<number> {
 }
 
 async function main(): Promise<void> {
-  const options = parseArgs(process.argv.slice(2))
+  const options = parseScheduleArgs(process.argv.slice(2))
   if (options.help) {
     console.log('Usage: npm run schedule-crawl -- [--run] [--show] [--remove] [--hour 9] [--minute 0]')
     return
