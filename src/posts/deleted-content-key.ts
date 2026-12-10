@@ -1,6 +1,7 @@
 import type { Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { writeAtomic } from "../shared/atomic-file.ts";
 import {
   DELETED_POSTS_FILE,
   readDeletedPostFile,
@@ -167,7 +168,7 @@ async function replaceFile(filePath: string, text: string): Promise<void> {
 }
 
 function tombstoneKeys(
-  records: readonly DeletedPost[],
+  records: readonly Pick<DeletedPost, "site" | "id" | "contentKey">[],
 ): Map<string, Set<string>> {
   const keys = new Map<string, Set<string>>();
   for (const record of records) {
@@ -272,10 +273,27 @@ async function removeMatchingJsonl(
     else kept.push(line);
   }
   if (removed === 0) return 0;
-  await replaceFile(
+  await writeAtomic(
     insideArchive(archiveDir, filePath),
     kept.length === 0 ? "" : `${kept.join("\n")}\n`,
   );
+  return removed;
+}
+
+export async function pruneDeletedPostRows(
+  archiveDir: string,
+  records: readonly Pick<DeletedPost, "site" | "id" | "contentKey">[],
+): Promise<number> {
+  const keys = tombstoneKeys(records);
+  let removed = 0;
+  for (const site of new Set(records.filter(record => record.contentKey).map(record => record.site.toLowerCase()))) {
+    removed += await removeMatchingJsonl(
+      archiveDir,
+      insideArchive(archiveDir, path.join(archiveDir, site, "posts.jsonl")),
+      site,
+      keys,
+    );
+  }
   return removed;
 }
 
@@ -293,7 +311,6 @@ async function removeDeletedCopies(
     return { detailFiles: 0, jsonlLines: 0 };
   }
   let detailFiles = 0;
-  let jsonlLines = 0;
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     const siteDir = path.join(archiveDir, entry.name);
@@ -303,13 +320,8 @@ async function removeDeletedCopies(
       entry.name,
       keys,
     );
-    jsonlLines += await removeMatchingJsonl(
-      archiveDir,
-      path.join(siteDir, "posts.jsonl"),
-      entry.name,
-      keys,
-    );
   }
+  const jsonlLines = await pruneDeletedPostRows(archiveDir, records);
   return { detailFiles, jsonlLines };
 }
 

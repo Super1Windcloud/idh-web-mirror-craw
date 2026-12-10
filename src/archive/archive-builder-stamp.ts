@@ -6,6 +6,7 @@ const builderFiles = [
   'content-similarity.ts',
   '../crawler/crawler.ts',
   '../posts/post-list-change.ts',
+  '../posts/deleted-content-key.ts',
   'publication-stamp.ts',
   'archive-template.html',
 ] as const

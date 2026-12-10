@@ -169,29 +169,41 @@ test('deleteArchivePosts removes one content version and keeps the other', async
 
 test('deleteArchivePosts removes a version card whose contentKey is only on sources', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-delete-source-key-'))
-  const oldPost = { id: 7, content: 'old body', media: [] as string[], status: 0, isPrivate: 0 }
-  const nextPost = { id: 7, content: 'new body', media: [] as string[], status: 0, isPrivate: 0 }
+  const oldPost = { id: 7, content: 'old body', media: ['/api/resource/image/shared.jpg'], status: 0, isPrivate: 0 }
+  const nextPost = { ...oldPost, content: 'new body' }
   const oldKey = contentKey(oldPost)
   const nextKey = contentKey(nextPost)
   const detailDir = path.join(root, 'idh166.com', 'api', 'posts')
   try {
     await fs.mkdir(detailDir, { recursive: true })
+    const image = path.join('idh166.com', 'media', 'api', 'resource', 'image', 'shared.jpg')
+    await fs.mkdir(path.dirname(path.join(root, image)), { recursive: true })
+    await fs.writeFile(path.join(root, image), 'shared')
     await fs.writeFile(path.join(detailDir, 'post_7.json'), JSON.stringify({ result: oldPost }))
     await fs.writeFile(path.join(detailDir, `post_7_${nextKey}.json`), JSON.stringify({ result: nextPost }))
+    const sourceFile = path.join(root, 'idh166.com', 'posts.jsonl')
+    await fs.writeFile(sourceFile, [oldPost, nextPost].map(post => JSON.stringify(post)).join('\n') + '\n')
     const row = {
       site: 'idh166.com',
       id: 7,
       createTime: '2026-12-08 10:00:00',
       title: 'new',
       content: 'new body',
-      images: [],
+      images: [{ url: 'https://idh166.com/api/resource/image/shared.jpg', path: image.split(path.sep).join('/') }],
       sources: [{ site: 'idh166.com', id: 7, contentKey: nextKey }],
     }
     await fs.writeFile(path.join(root, 'posts-merged.jsonl'), `${JSON.stringify(row)}\n`)
     await fs.writeFile(path.join(root, 'index.html'), '<html></html>')
     const removed = await deleteArchivePosts(root, [{ site: 'idh166.com', id: 7, contentKey: nextKey }])
     expect(removed).toEqual([{ site: 'idh166.com', id: 7, contentKey: nextKey }])
-    expect(await fs.readFile(path.join(root, 'posts-merged.jsonl'), 'utf8')).not.toContain('new body')
+    const merged = await fs.readFile(path.join(root, 'posts-merged.jsonl'), 'utf8')
+    const html = await fs.readFile(path.join(root, 'index.html'), 'utf8')
+    expect(merged).toContain('old body')
+    expect(merged).not.toContain('new body')
+    expect(html).toContain('old body')
+    expect(html).not.toContain('new body')
+    expect(await fs.readFile(sourceFile, 'utf8')).toBe(JSON.stringify(oldPost) + '\n')
+    expect(await fs.readFile(path.join(root, image), 'utf8')).toBe('shared')
     expect(await fs.readFile(path.join(detailDir, 'post_7.json'), 'utf8')).toContain('old body')
     await expect(fs.access(path.join(detailDir, `post_7_${nextKey}.json`))).rejects.toThrow()
     const deleted = await fs.readFile(path.join(root, 'deleted-posts.jsonl'), 'utf8')
@@ -201,6 +213,32 @@ test('deleteArchivePosts removes a version card whose contentKey is only on sour
     const restored = await fs.readFile(path.join(root, 'posts-merged.jsonl'), 'utf8')
     expect(restored).toContain('old body')
     expect(restored).not.toContain('new body')
+  }
+  finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('deleting one source of a group republishes its unrequested source from posts.jsonl', async () => {
+  const root = await fixture()
+  try {
+    const survivor = { id: 8, content: 'independent surviving source' }
+    const site = 'yq141.com'
+    await fs.mkdir(path.join(root, site))
+    await fs.writeFile(path.join(root, site, 'posts.jsonl'), JSON.stringify(survivor) + '\n')
+    const deletedKey = contentKey({ id: 1, media: ['/api/resource/image/only.jpg'] })
+    const mergedPath = path.join(root, 'posts-merged.jsonl')
+    const rows = (await fs.readFile(mergedPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    rows[0].sources = [
+      { site: 'idh166.com', id: 1, contentKey: deletedKey },
+      { site, id: survivor.id, contentKey: contentKey(survivor) },
+    ]
+    await fs.writeFile(mergedPath, rows.map(row => JSON.stringify(row)).join('\n') + '\n')
+    await deleteArchivePosts(root, [rows[0].sources[0]])
+    const updated = (await fs.readFile(mergedPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    expect(updated.find(row => row.site === site)?.sources).toEqual([rows[0].sources[1]])
+    expect(updated.some(row => row.id === 1)).toBe(false)
+    expect(await fs.readFile(path.join(root, 'index.html'), 'utf8')).toContain(survivor.content)
   }
   finally {
     await fs.rm(root, { recursive: true, force: true })

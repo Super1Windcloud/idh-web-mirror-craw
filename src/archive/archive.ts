@@ -7,6 +7,7 @@ import { publicationStamp } from './publication-stamp.ts'
 import { withArchiveLock } from './archive-lock.ts'
 import { comparePostImages, type CrawlOptions, type PostImageRecord, mediaRelativePath, postTags, SiteCrawler } from '../crawler/crawler.ts'
 import { readDeletedPosts, recordDeletedPosts, type DeletedPost } from '../posts/deleted-posts.ts'
+import { pruneDeletedPostRows } from '../posts/deleted-content-key.ts'
 import { archiveRootFor } from '../incremental/incremental.ts'
 import { groupIndexes, orderByPreferredSite } from './content-similarity.ts'
 import { contentKey, DETAIL_NAME, groupMatchSignature, savedPostResult } from '../posts/post-list-change.ts'
@@ -161,7 +162,7 @@ async function postMatchSignature(outDir: string, post: PostImageRecord): Promis
   return result ? groupMatchSignature(result) : `missing\0${post.site}\0${post.id}`
 }
 
-async function sourceContentKey(outDir: string, post: PostImageRecord): Promise<string | undefined> {
+async function sourceContentKey(outDir: string, post: Pick<PostImageRecord, 'site' | 'id'>): Promise<string | undefined> {
   const result = await readDetailResult(path.join(outDir, post.site, 'api', 'posts', `post_${post.id}.json`))
   return result ? contentKey(result) : undefined
 }
@@ -416,7 +417,7 @@ interface StoredVersion {
 async function loadSiteVersions(outDir: string, archiveRoot: string, host: string): Promise<StoredVersion[]> {
   const versions: StoredVersion[] = []
   const seen = new Set<string>()
-  const detailIds = new Set<number>()
+  const originalDetailIds = new Set<number>()
   for (const root of hostRoots(outDir, archiveRoot, host)) {
     const detailDir = path.join(root, 'api', 'posts')
     let names: string[] = []
@@ -442,7 +443,7 @@ async function loadSiteVersions(outDir: string, archiveRoot: string, host: strin
       if (seen.has(identity))
         continue
       seen.add(identity)
-      detailIds.add(post.id)
+      if (!match[2]) originalDetailIds.add(post.id)
       versions.push({ post, contentKey: key, original: !match[2], file })
     }
     let text = ''
@@ -458,7 +459,7 @@ async function loadSiteVersions(outDir: string, archiveRoot: string, host: strin
         continue
       try {
         const post = JSON.parse(line) as StoredPost
-        if (typeof post.id !== 'number' || detailIds.has(post.id))
+        if (typeof post.id !== 'number' || originalDetailIds.has(post.id))
           continue
         const key = contentKey(post)
         const identity = `${post.id}#${key}`
@@ -535,16 +536,6 @@ function rowSources(post: ArchiveInput): Array<{ site: string, id: number, conte
 
 function sameSiteId(left: { site: string, id: number }, right: { site: string, id: number }): boolean {
   return left.site.toLowerCase() === right.site.toLowerCase() && left.id === right.id
-}
-
-function rowLists(post: ArchiveInput, source: { site: string, id: number, contentKey?: string }): boolean {
-  return rowSources(post).some((identity) => {
-    if (!sameSiteId(identity, source))
-      return false
-    if (!source.contentKey)
-      return true
-    return identity.contentKey === source.contentKey
-  })
 }
 
 function mergedIdentity(post: { site: string, id: number, contentKey?: string }): string {
@@ -755,24 +746,16 @@ function parseSources(sources: ArchiveSource[]): Map<string, ArchiveSource> {
   return unique
 }
 
-async function sourceRemoves(root: string, post: ArchiveInput, requested: Map<string, ArchiveSource>): Promise<boolean> {
-  for (const source of requested.values()) {
-    for (const identity of rowSources(post)) {
-      if (!sameSiteId(identity, source))
-        continue
-      if (!source.contentKey)
-        return true
-      if (identity.contentKey) {
-        if (identity.contentKey === source.contentKey)
-          return true
-        continue
-      }
-      const key = await sourceContentKey(root, { ...post, site: identity.site, id: identity.id })
-      if (key === source.contentKey)
-        return true
-    }
+async function matchedSources(root: string, post: ArchiveInput, requested: Map<string, ArchiveSource>): Promise<string[]> {
+  const keys: string[] = []
+  for (const identity of rowSources(post)) {
+    const base = mergedIdentity({ site: identity.site, id: identity.id })
+    if (requested.has(base)) keys.push(base)
+    const contentKey = identity.contentKey ?? await sourceContentKey(root, { ...post, site: identity.site, id: identity.id })
+    if (contentKey && requested.has(`${base}#${contentKey}`))
+      keys.push(`${base}#${contentKey}`)
   }
-  return false
+  return keys
 }
 
 async function matchingDetailFiles(root: string, source: ArchiveSource): Promise<string[]> {
@@ -855,17 +838,73 @@ async function deleteArchivePostsUnlocked(outDir: string, sources: ArchiveSource
   const mergedText = await fs.readFile(mergedPath, 'utf8')
   const keptPosts: ArchiveInput[] = []
   const removedPosts: ArchiveInput[] = []
+  const removedKeys = new Set<string>()
   for (const line of mergedText.split(/\r?\n/)) {
     if (!line)
       continue
     const post = JSON.parse(line) as ArchiveInput
-    if (await sourceRemoves(root, post, requested))
+    const matches = await matchedSources(root, post, requested)
+    if (matches.length) {
       removedPosts.push(post)
-    else
+      for (const key of matches) removedKeys.add(key)
+    }
+    else {
       keptPosts.push(post)
+    }
   }
 
+  const affected = new Set([...requested.values(), ...removedPosts.flatMap(rowSources)].map(source => mergedIdentity({ site: source.site, id: source.id })))
+  const sites = new Set([...affected].map(identity => identity.split('#')[0]))
+  const local = new Map(await Promise.all([...sites].map(async site => [site, await loadSiteVersions(root, root, site)] as const)))
+  const tombstones = new Map<string, ArchiveSource>()
+  const present: ArchiveSource[] = []
+  const detailFiles = new Map<string, string[]>()
+  for (const source of requested.values()) {
+    const saved = (local.get(source.site) ?? []).filter(version => version.post.id === source.id && (!source.contentKey || source.contentKey === version.contentKey))
+    const files = await matchingDetailFiles(root, source)
+    if (!removedKeys.has(sourceKey(source)) && !files.length && !saved.length) continue
+    detailFiles.set(sourceKey(source), files)
+    present.push(source)
+    if (source.contentKey) tombstones.set(sourceKey(source), source)
+    for (const version of saved) {
+      const exact = { site: source.site, id: source.id, contentKey: version.contentKey }
+      tombstones.set(sourceKey(exact), exact)
+    }
+  }
+  if (!present.length) return []
+
+  const deleted = await readDeletedPosts(root, root)
+  const keptKeys = new Set(keptPosts.flatMap(mergedIdentities))
   const keptImages = new Set<string>()
+  for (const [site, versions] of local) {
+    for (const version of versions) {
+      const id = version.post.id!
+      if (requested.has(sourceKey({ site, id })) || tombstones.has(sourceKey({ site, id, contentKey: version.contentKey })) || versionIsDeleted(version, site, deleted))
+        continue
+      for (const value of Array.isArray(version.post.media) ? version.post.media : []) {
+        const raw = normalizeMedia(value)
+        const image = raw && mediaLocation(root, site, raw)
+        if (image) keptImages.add(path.normalize(image.relative))
+      }
+      const exact = mergedIdentity({ site, id, contentKey: version.contentKey })
+      const base = mergedIdentity({ site, id })
+      if (!affected.has(base) || keptKeys.has(exact) || (version.original && keptKeys.has(base))) continue
+      const record = await postRecord(root, root, site, version.post)
+      if (record) {
+        keptPosts.push({ ...record, contentKey: version.contentKey })
+        keptKeys.add(exact)
+      }
+    }
+  }
+  for (const identity of removedPosts.flatMap(rowSources)) {
+    const base = mergedIdentity({ site: identity.site, id: identity.id })
+    const identityKey = identity.contentKey ?? await sourceContentKey(root, identity)
+    const exact = mergedIdentity({ ...identity, contentKey: identityKey })
+    if (requested.has(base) || tombstones.has(exact) || identityTombstoned({ ...identity, contentKey: identityKey }, deleted))
+      continue
+    if (!keptKeys.has(exact) && (identity.contentKey || !keptKeys.has(base)))
+      throw new Error(`无法恢复分组中未删除的版本 ${exact}，已保留原归档`)
+  }
   for (const post of keptPosts) {
     for (const image of post.images ?? []) {
       if (image?.path)
@@ -879,11 +918,8 @@ async function deleteArchivePostsUnlocked(outDir: string, sources: ArchiveSource
         imagePaths.add(image.path)
     }
   }
-  const detailFiles = new Map<string, string[]>()
-  for (const source of requested.values()) {
-    const files = await matchingDetailFiles(root, source)
-    detailFiles.set(sourceKey(source), files)
-    for (const file of files) {
+  for (const source of present) {
+    for (const file of detailFiles.get(sourceKey(source)) ?? []) {
       for (const mediaPath of mediaPathsFromResult(source.site, await readDetailResult(file)))
         imagePaths.add(mediaPath)
     }
@@ -895,36 +931,10 @@ async function deleteArchivePostsUnlocked(outDir: string, sources: ArchiveSource
     filesToDelete.push(assertInside(root, path.resolve(root, imagePath)))
   }
 
-  const present: ArchiveSource[] = []
-  for (const source of requested.values()) {
-    if (keptPosts.some(post => rowLists(post, source)))
-      continue
-    const files = detailFiles.get(sourceKey(source)) ?? []
-    const removed = removedPosts.some(post => rowLists(post, source))
-    if (removed || files.length > 0)
-      present.push(source)
-  }
-  if (present.length === 0)
-    return []
-
   keptPosts.sort(comparePostImages)
   const archivePosts = await buildArchivePosts(keptPosts, root)
-  const tombstones: Array<{ site: string; id: number; contentKey?: string }> = []
-  for (const source of present) {
-    const files = detailFiles.get(sourceKey(source)) ?? []
-    if (source.contentKey) {
-      tombstones.push(source)
-      continue
-    }
-    for (const file of files) {
-      const result = await readDetailResult(file)
-      if (!result)
-        continue
-      tombstones.push({ site: source.site, id: source.id, contentKey: contentKey(result) })
-    }
-  }
   const journal: DeletionJournal = {
-    before: digest(mergedText), posts: archivePosts, tombstones, sources: present,
+    before: digest(mergedText), posts: archivePosts, tombstones: [...tombstones.values()], sources: present,
     images: filesToDelete.map(file => path.relative(root, file)),
   }
   await writeAtomic(path.join(root, '.pending-deletion.json'), JSON.stringify(journal))
@@ -965,6 +975,7 @@ async function finishDeletion(root: string, journal: DeletionJournal): Promise<v
   const html = template.replace(POST_DATA_SLOT, () => JSON.stringify(journal.posts).replaceAll('<', '\\u003c'))
   await recordDeletedPosts(root, [...parseSources(journal.tombstones).values()])
   await commitArchivePair(root, html, journal.posts, previous)
+  await pruneDeletedPostRows(root, journal.tombstones)
 
   const referenced = new Set(journal.posts.flatMap(post => post.images.flatMap(image => image.path ? [path.normalize(image.path)] : [])))
   const removedBySite = new Map<string, Set<number>>()
