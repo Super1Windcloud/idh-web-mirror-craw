@@ -39,7 +39,7 @@ npm run login -- idh166.com
 npm run login -- yq141.com
 ```
 
-`npm run login` 会依次登录两站。打开命令显示的本地验证码图片，在终端输入当次验证码。成功后命令会更新 `.env` 中对应的 `*_AUTH_TOKEN`。
+`npm run login` 会依次登录两站。验证码图片交给本机 `grok` CLI 识别；识别失败且当前是交互终端时，再打开命令打印的图片路径并手工输入。识别错误会换一张图重试，最多 3 次。成功后命令会更新 `.env` 中对应的 `*_AUTH_TOKEN`。可用 `GROK_BIN` 指定 grok 可执行文件。
 
 `crawl` 和 `crawl:posts` 会把各自的凭证用于对应站点的 API 请求。`crawl:firecrawl` 按匿名身份抓取站点，`FIRECRAWL_API_KEY` 用于调用 Firecrawl 服务。首次对照登录结果时可指定新目录，例如 `npm run crawl:posts -- --out data/authenticated`，以读取新的接口响应。
 
@@ -106,7 +106,7 @@ npm run crawl:archive
 
 命令读取 `.env` 中的 `CRAWL_SITES` 和站点授权，刷新公开帖子列表，复用缓存详情和图片，再生成 `data/authenticated/posts-merged.jsonl` 与 `data/authenticated/index.html`。可通过 `--out` 指定其他目录，例如 `npm run crawl:archive -- --out data/new-archive`。
 
-已配置账号和密码的站点，Token 缺失或过期时会在交互终端提示输入图片验证码。站点登录配置留空时按匿名身份请求。默认使用原生直连。
+已配置账号和密码的站点，Token 缺失或过期时会用 grok CLI 识别验证码并重新登录。站点登录配置留空时按匿名身份请求。默认使用原生直连。
 
 HTML 按正文去重，以最新一篇为展示记录，保留各来源帖子 ID 并合并不同图片。页面可离线浏览，支持搜索、站点筛选、分页和系统深浅色主题。移动页面时请一并保留同一输出目录下的站点图片目录。
 

@@ -231,3 +231,35 @@ test('unchanged publication skips detail bodies and HTML, then invalidates on an
   await fs.writeFile(detail, JSON.stringify({ code: 0, result: { ...post, title: 'changed' } }))
   expect(await publishIncrementalArchive([host], options)).toBe('published')
 })
+
+test('failed installation leaves a replayable run and retries JSONL deltas only once', async () => {
+  const options = await fixture()
+  options.outDir = path.join(options.outDir, 'data')
+  mockSite()
+  const root = await pinArchiveRoot(options.outDir)
+  const merged = path.join(root, 'posts-merged.jsonl')
+  const rename = fs.rename
+  const fail = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+    if (to === merged) throw new Error('fixture publish failure')
+    return rename(from, to)
+  })
+  await expect(crawlAndPublish([host], options)).rejects.toThrow('fixture publish failure')
+  const latest = path.join(options.outDir, 'summary.json')
+  expect(JSON.parse(await fs.readFile(latest, 'utf8')).status).toBe('publish-failed')
+  fail.mockRestore()
+  await crawlAndPublish([host], options)
+  const posts = await fs.readFile(path.join(root, host, 'posts.jsonl'), 'utf8')
+  expect(posts.trim().split('\n')).toHaveLength(1)
+  expect(JSON.parse(await fs.readFile(merged, 'utf8')).id).toBe(post.id)
+  expect(JSON.parse(await fs.readFile(latest, 'utf8')).publication).toBe('unchanged')
+})
+
+test('a failed preflight records a run without publishing', async () => {
+  const options = await fixture()
+  options.outDir = path.join(options.outDir, 'data')
+  await expect(crawlAndPublish([host], options, async () => { throw new Error('fixture auth expired') })).rejects.toThrow('fixture auth expired')
+  const latest = JSON.parse(await fs.readFile(path.join(options.outDir, 'summary.json'), 'utf8'))
+  expect(latest.status).toBe('failed')
+  expect(latest.error).toBe('fixture auth expired')
+  await expect(fs.access(path.join(await pinArchiveRoot(options.outDir), 'index.html'))).rejects.toThrow()
+})

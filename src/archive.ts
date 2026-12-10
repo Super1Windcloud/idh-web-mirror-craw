@@ -2,7 +2,6 @@ import { writeAtomic } from './atomic-file.ts'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import process from 'node:process'
 import { archiveBuilderStamp } from './archive-builder-stamp.ts'
 import { publicationStamp } from './publication-stamp.ts'
 import { withArchiveLock } from './archive-lock.ts'
@@ -30,8 +29,6 @@ async function crawlSite(site: string, options: CrawlOptions): Promise<PostImage
   const canLogin = !options.firecrawlApiKey && hasSiteLogin(host)
   let renewed = false
   const renew = async () => {
-    if (!process.stdin.isTTY)
-      throw new Error(`[${site}] Run npm run login -- ${host} in an interactive terminal to enter the CAPTCHA`)
     for (const [loginSite, token] of await loginSites([host]))
       tokens.set(loginSite, token)
     renewed = true

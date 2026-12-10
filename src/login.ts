@@ -5,6 +5,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { createInterface } from 'node:readline/promises'
 import { parseEnv } from 'node:util'
+import { CAPTCHA_ATTEMPTS, isCaptchaMismatch, readCaptchaWithGrok } from './login-captcha.ts'
 
 const sites = new Map([
   ['idh166.com', 'IDH166'],
@@ -72,7 +73,33 @@ async function saveToken(key: string, token: string): Promise<void> {
   }
 }
 
-async function login(site: string, username: string, password: string): Promise<string> {
+class CaptchaRejected extends Error {}
+
+async function readCaptcha(site: string, file: string, image: Buffer): Promise<string> {
+  try {
+    const captcha = await readCaptchaWithGrok(image, path.dirname(file))
+    console.log(`[${site}] Grok read CAPTCHA: ${captcha}`)
+    return captcha
+  }
+  catch (error) {
+    const reason = error instanceof Error ? error.message : 'Grok failed to read the CAPTCHA'
+    console.error(`[${site}] ${reason}`)
+    if (!process.stdin.isTTY)
+      throw new Error(`[${site}] Could not read the CAPTCHA with Grok`)
+    const prompt = createInterface({ input: process.stdin, output: process.stdout })
+    try {
+      const captcha = (await prompt.question(`[${site}] CAPTCHA: `)).trim()
+      if (!captcha)
+        throw new Error(`[${site}] No CAPTCHA entered`)
+      return captcha
+    }
+    finally {
+      prompt.close()
+    }
+  }
+}
+
+async function submitLogin(site: string, username: string, password: string): Promise<string> {
   const origin = `https://${site}`
   const uuid = randomUUID()
   const captchaUrl = new URL('/api/captcha.jpg', origin)
@@ -81,22 +108,13 @@ async function login(site: string, username: string, password: string): Promise<
   if (!image.ok || !image.headers.get('content-type')?.startsWith('image/jpeg'))
     throw new Error(`[${site}] Could not load the CAPTCHA image (HTTP ${image.status})`)
 
+  const bytes = Buffer.from(await image.arrayBuffer())
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'crawl-login-'))
   try {
     const file = path.join(folder, `${site}.jpg`)
-    await fs.writeFile(file, Buffer.from(await image.arrayBuffer()), { mode: 0o600 })
+    await fs.writeFile(file, bytes, { mode: 0o600 })
     console.log(`[${site}] Open CAPTCHA image: ${file}`)
-    const prompt = createInterface({ input: process.stdin, output: process.stdout })
-    let captcha: string
-    try {
-      captcha = (await prompt.question(`[${site}] CAPTCHA: `)).trim()
-    }
-    finally {
-      prompt.close()
-    }
-    if (!captcha)
-      throw new Error(`[${site}] No CAPTCHA entered`)
-
+    const captcha = await readCaptcha(site, file, bytes)
     const response = await fetch(new URL('/api/app/user/passwordLogin', origin), {
       method: 'POST',
       redirect: 'error',
@@ -107,11 +125,16 @@ async function login(site: string, username: string, password: string): Promise<
     if (!response.ok)
       throw new Error(`[${site}] Login failed (HTTP ${response.status})`)
 
-    const result = await response.json().catch(() => null) as { code?: unknown; token?: unknown } | null
+    const result = await response.json().catch(() => null) as { code?: unknown, msg?: unknown, token?: unknown } | null
     const code = String(result?.code)
     if (code !== '0') {
+      const msg = typeof result?.msg === 'string' ? result.msg : ''
       const detail = /^\d{3}$/.test(code) ? ` (API code ${code})` : ''
-      throw new Error(`[${site}] Login failed${detail}. Check the credentials and CAPTCHA.`)
+      const suffix = msg ? `: ${msg}` : '. Check the credentials and CAPTCHA.'
+      const failure = new Error(`[${site}] Login failed${detail}${suffix}`)
+      if (isCaptchaMismatch(msg))
+        throw new CaptchaRejected(failure.message)
+      throw failure
     }
     if (typeof result?.token !== 'string' || !/^[\x21-\x7e]+$/.test(result.token))
       throw new Error(`[${site}] Login response did not contain a valid token`)
@@ -120,6 +143,20 @@ async function login(site: string, username: string, password: string): Promise<
   finally {
     await fs.rm(folder, { recursive: true, force: true })
   }
+}
+
+async function login(site: string, username: string, password: string): Promise<string> {
+  for (let attempt = 1; attempt <= CAPTCHA_ATTEMPTS; attempt++) {
+    try {
+      return await submitLogin(site, username, password)
+    }
+    catch (error) {
+      if (!(error instanceof CaptchaRejected) || attempt === CAPTCHA_ATTEMPTS)
+        throw error
+      console.error(`${error.message}. Reading a new CAPTCHA (${attempt + 1}/${CAPTCHA_ATTEMPTS})`)
+    }
+  }
+  throw new Error(`[${site}] Login failed`)
 }
 
 export async function loginSites(selected: string[]): Promise<Map<string, string>> {

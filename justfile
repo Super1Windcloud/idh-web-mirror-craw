@@ -21,7 +21,7 @@ typecheck:
 test *args:
     npm test -- {{ args }}
 
-# 按 .env 账号密码登录并回写 token；省略站点时登录 idh166.com 和 yq141.com
+# 按 .env 账号密码登录并回写 token。验证码图片交给 grok CLI 识别，失败且在交互终端时再手工输入
 login *sites:
     npm run login -- {{ sites }}
 
@@ -33,7 +33,7 @@ check-tokens:
 list-pages *args:
     npm run list-pages -- {{ args }}
 
-# 每 10 分钟检查一次；到期前 30 分钟重新登录并写回 .env。验证码需要在这个终端输入
+# 每 10 分钟检查一次；到期前 30 分钟重新登录并写回 .env。验证码由 grok CLI 识别
 refresh-tokens *args:
     npm run refresh-tokens -- {{ args }}
 

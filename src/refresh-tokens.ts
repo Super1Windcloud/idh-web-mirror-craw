@@ -75,8 +75,6 @@ async function refreshDue(sites: string[]): Promise<void> {
     if (!hasSiteLogin(site))
       throw new Error(`[${site}] 缺少登录账号或密码，无法重新登录`)
   }
-  if (!process.stdin.isTTY)
-    throw new Error('重新登录需要在交互终端输入验证码。请运行 npm run refresh-tokens')
   const updated = await loginSites(sites)
   for (const entry of siteAuthEntries()) {
     const token = updated.get(entry.site)
