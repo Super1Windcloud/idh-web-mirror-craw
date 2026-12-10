@@ -591,7 +591,7 @@ function versionIsDeleted(version: StoredVersion, site: string, records: readonl
   return version.original && mine.some(record => !record.contentKey)
 }
 
-export async function publishIncrementalArchive(sites: string[], options: CrawlOptions, { crawlIncomplete = false } = {}): Promise<'published' | 'unchanged' | 'incomplete'> {
+export async function publishIncrementalArchive(sites: string[], options: CrawlOptions, { crawlIncomplete = false, runId }: { crawlIncomplete?: boolean; runId?: string } = {}): Promise<'published' | 'unchanged' | 'incomplete'> {
   const archiveRoot = options.archiveRoot ?? archiveRootFor(options.outDir)
   await recoverArchiveDeletion(archiveRoot)
   const selected = [...new Set(sites.map(site => site.toLowerCase()))].sort()
@@ -702,8 +702,10 @@ export async function publishIncrementalArchive(sites: string[], options: CrawlO
     }
   }
   const stamp = await publicationStamp(options.outDir, archiveRoot, selected, [...missing])
-  await writeAtomic(cacheFile, JSON.stringify({ stamp, builder: archiveBuilderStamp.loaded, missing: [...missing] }))
-  return unchanged ? 'unchanged' : 'published'
+  const publication = unchanged ? 'unchanged' : 'published'
+  const receipt = runId ? { runId, publication, finishedAt: new Date().toISOString() } : undefined
+  await writeAtomic(cacheFile, JSON.stringify({ stamp, builder: archiveBuilderStamp.loaded, missing: [...missing], receipt }))
+  return publication
 }
 
 export interface ArchiveSource {

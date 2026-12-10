@@ -62,7 +62,19 @@ interface PendingRun {
   reports: SiteReport[]
   error?: string
   startedAt: string
+  finishedAt?: string
   publication?: 'published' | 'unchanged' | 'incomplete'
+}
+
+function restorePublication(run: PendingRun, text: string, fromCache = false): void {
+  if (!text) return
+  let saved
+  try { saved = JSON.parse(text) }
+  catch { return }
+  const receipt = fromCache ? saved?.receipt : saved
+  if (receipt?.runId !== run.id || !['published', 'unchanged', 'incomplete'].includes(receipt.publication)) return
+  run.publication = receipt.publication
+  run.finishedAt = receipt.finishedAt
 }
 
 export async function crawlAndPublish(sites: string[], options: CrawlOptions, preflight?: () => Promise<void>): Promise<SiteReport[]> {
@@ -83,7 +95,7 @@ export async function crawlAndPublish(sites: string[], options: CrawlOptions, pr
     path.join(root, 'posts-merged.jsonl'), ...deletedPostFiles(options.outDir, root),
   ].map(fileStamp)))
   const logRun = async (run: PendingRun, status: string, error?: string) => {
-    const report = JSON.stringify({ runId: run.id, startedAt: run.startedAt, finishedAt: new Date().toISOString(), status, publication: run.publication, error, sites: run.reports }, null, 2) + '\n'
+    const report = JSON.stringify({ runId: run.id, startedAt: run.startedAt, finishedAt: run.finishedAt ?? new Date().toISOString(), status, publication: run.publication, error, sites: run.reports }, null, 2) + '\n'
     await writeAtomic(path.join(options.outDir, 'runs', run.id + '.json'), report)
     const latest = path.join(options.outDir, 'summary.json')
     const previous = await textOrEmpty(latest)
@@ -100,6 +112,11 @@ export async function crawlAndPublish(sites: string[], options: CrawlOptions, pr
 
   // Serialize crawlers independently of archive readers, user deletions and scheduled cleanup.
   return withArchiveLock(work, async () => {
+    const finishReport = async (run: PendingRun) => {
+      if (!run.publication) throw new Error('Missing publication result')
+      await logRun(run, run.error ? 'partial' : run.publication, run.error)
+      await fs.unlink(pending)
+    }
     const commit = async (run: PendingRun): Promise<boolean> => withArchiveLock(root, async () => {
       await recoverArchiveDeletion(root)
       if (await inputRevision() !== run.revision) {
@@ -114,18 +131,24 @@ export async function crawlAndPublish(sites: string[], options: CrawlOptions, pr
         const directory = path.join(stage, site)
         if (await fileStamp(directory) !== '-') await installDirectory(directory, path.join(root, site))
       }
-      const publication = await publishIncrementalArchive(run.sites, { ...options, archiveRoot: root }, { crawlIncomplete: Boolean(run.error) })
-      run.publication = publication
-      await logRun(run, run.error ? 'partial' : publication, run.error)
-      await fs.unlink(pending)
+      run.publication = await publishIncrementalArchive(run.sites, { ...options, archiveRoot: root }, { crawlIncomplete: Boolean(run.error), runId: run.id })
+      run.finishedAt = new Date().toISOString()
+      await writeAtomic(pending, JSON.stringify(run))
       return true
     })
 
     const previous = await textOrEmpty(pending)
     if (previous) {
       const run = JSON.parse(previous) as PendingRun
-      await commit(run)
-      await fs.rm(stageFor(run.id), { recursive: true, force: true })
+      const stage = stageFor(run.id)
+      if (!run.publication) {
+        // Older runs may have written their history, or committed the archive just before checkpointing.
+        restorePublication(run, await textOrEmpty(path.join(options.outDir, 'runs', run.id + '.json')))
+        if (!run.publication)
+          restorePublication(run, await textOrEmpty(path.join(root, '.publication-state.json')), true)
+      }
+      if (run.publication || await commit(run)) await finishReport(run)
+      await fs.rm(stage, { recursive: true, force: true })
     }
     for (const entry of await fs.readdir(work)) {
       if (/^stage-[a-f0-9-]{36}$/.test(entry))
@@ -159,9 +182,11 @@ export async function crawlAndPublish(sites: string[], options: CrawlOptions, pr
       let committed: boolean
       try { committed = await commit(run) }
       catch (error) {
-        await logRun(run, 'publish-failed', error instanceof Error ? error.message : String(error))
+        if (!run.publication)
+          await logRun(run, 'publish-failed', error instanceof Error ? error.message : String(error))
         throw error
       }
+      if (committed) await finishReport(run)
       await fs.rm(stage, { recursive: true, force: true })
       if (!committed) continue
       if (run.error) throw new Error(run.error)
