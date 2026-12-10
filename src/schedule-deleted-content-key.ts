@@ -27,7 +27,7 @@ async function installTask(clock: DailyClock): Promise<void> {
   console.log(`已登记计划任务 ${DELETED_CONTENT_KEY_TASK}`)
   console.log(`首次执行: ${formatShanghai(start)}（北京时间），之后每天 ${String(clock.hour).padStart(2, '0')}:${String(clock.minute).padStart(2, '0')}`)
   console.log(`计划任务下次运行: ${next}`)
-  console.log('核对 data/authenticated/deleted-posts.jsonl。没有 contentKey 的记录会从该文件删除。帖子详情、媒体和列表缓存不动。')
+  console.log('核对 data/authenticated/deleted-posts.jsonl。没有 contentKey 的记录会从该文件删除。指纹对得上的详情和 posts.jsonl 副本会删除。列表缓存不动。')
   console.log('日志追加到 data/schedule-deleted-content-key.log')
   console.log('用户未登录时任务不会启动；错过 09:00 后，下次登录会补跑。')
 }
@@ -49,7 +49,11 @@ async function runPrune(): Promise<number> {
     write(`有效 ${audit.valid}，无法对照 ${audit.unverified}，对不上 ${audit.mismatched}，删除无 contentKey ${audit.removed.length}`)
     for (const post of audit.removed)
       write(`已删除 ${post.site}#${post.id}`)
-    write(audit.rewritten ? '已写回 deleted-posts.jsonl' : '文件未改')
+    write(`清理详情 ${audit.detailCopies}，清理 posts.jsonl ${audit.jsonlCopies}`)
+    if (audit.rewritten)
+      write('已写回 deleted-posts.jsonl')
+    else if (audit.detailCopies === 0 && audit.jsonlCopies === 0)
+      write('文件未改')
   }
   catch (error) {
     code = 1
