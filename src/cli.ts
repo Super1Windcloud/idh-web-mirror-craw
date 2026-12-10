@@ -1,11 +1,11 @@
 import { existsSync } from 'node:fs'
 import process from 'node:process'
-import { crawlPostArchive } from './archive.ts'
-import { crawlAndPublish } from './incremental-run.ts'
-import { assertTokensUsable } from './check-tokens.ts'
-import { crawlSites, DEFAULT_OPTIONS, type CrawlOptions, mergePostImages } from './crawler.ts'
-import { pinArchiveRoot } from './incremental.ts'
-import { configuredSiteTokens, siteAuthEntries } from './login.ts'
+import { crawlPostArchive } from './archive/archive.ts'
+import { crawlAndPublish } from './incremental/incremental-run.ts'
+import { assertTokensUsable } from './auth/check-tokens.ts'
+import { crawlSites, DEFAULT_OPTIONS, type CrawlOptions, mergePostImages } from './crawler/crawler.ts'
+import { pinArchiveRoot } from './incremental/incremental.ts'
+import { configuredSiteTokens, siteAuthEntries } from './auth/login.ts'
 
 interface CliArgs {
   sites: string[]

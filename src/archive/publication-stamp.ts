@@ -1,8 +1,8 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
-import { DETAIL_NAME } from './post-list-change.ts'
-import { deletedPostFiles } from './deleted-posts.ts'
+import { DETAIL_NAME } from '../posts/post-list-change.ts'
+import { deletedPostFiles } from '../posts/deleted-posts.ts'
 
 export async function fileStamp(file: string): Promise<string> {
   try {

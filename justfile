@@ -37,7 +37,7 @@ list-pages *args:
 refresh-tokens *args:
     npm run refresh-tokens -- {{ args }}
 
-# 登记 Windows 计划任务：每天北京时间 09:00 和 21:00 执行增量归档。--show 查看，--remove 删除
+# 登记 Windows 计划任务：每天北京时间 09:00 和 21:00 执行增量归档。运行前 token 缺失、被拒绝或 12 小时内到期时自动登录。--show 查看，--remove 删除
 schedule-crawl *args:
     npm run schedule-crawl -- {{ args }}
 

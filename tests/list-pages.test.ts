@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { fetchMainListPage, formatMainListPage } from '../src/list-pages.ts'
+import { fetchMainListPage, formatMainListPage } from '../src/crawler/list-pages.ts'
 
 const entry = { site: 'idh166.com', envKey: 'IDH166_AUTH_TOKEN', token: 'secret-token-value' }
 

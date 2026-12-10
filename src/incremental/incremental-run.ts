@@ -1,13 +1,13 @@
-import { writeAtomic } from './atomic-file.ts'
+import { writeAtomic } from '../shared/atomic-file.ts'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { withArchiveLock } from './archive-lock.ts'
-import { publishIncrementalArchive, recoverArchiveDeletion } from './archive.ts'
-import { crawlSites, type CrawlOptions, type SiteReport } from './crawler.ts'
+import { withArchiveLock } from '../archive/archive-lock.ts'
+import { publishIncrementalArchive, recoverArchiveDeletion } from '../archive/archive.ts'
+import { crawlSites, type CrawlOptions, type SiteReport } from '../crawler/crawler.ts'
 import { pinArchiveRoot } from './incremental.ts'
-import { deletedPostFiles } from './deleted-posts.ts'
-import { fileStamp } from './publication-stamp.ts'
+import { deletedPostFiles } from '../posts/deleted-posts.ts'
+import { fileStamp } from '../archive/publication-stamp.ts'
 
 async function textOrEmpty(file: string): Promise<string> {
   try { return await fs.readFile(file, 'utf8') }

@@ -2,8 +2,8 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { expect, test } from 'vitest'
-import { archiveBuilderStamp } from '../src/archive-builder-stamp.ts'
-import { startArchiveServer } from '../src/archive-server.ts'
+import { archiveBuilderStamp } from '../src/archive/archive-builder-stamp.ts'
+import { startArchiveServer } from '../src/archive/archive-server.ts'
 
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))

@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import process from 'node:process'
-import type { LastPostNewResponse } from './last-post-new.ts'
-import { siteAuthEntries } from './login.ts'
+import type { LastPostNewResponse } from '../posts/last-post-new.ts'
+import { siteAuthEntries } from '../auth/login.ts'
 
 export interface MainListPage {
   site: string
@@ -134,7 +134,7 @@ function parsePage(argv: string[]): number {
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index]
     if (arg === '--help' || arg === '-h') {
-      console.log(`用法: node src/list-pages.ts [--page <n>]
+      console.log(`用法: npm run list-pages -- [--page <n>]
 
 请求 idh166.com 与 yq141.com 的主列表 GET /api/app/post/lastPostNew。
 默认只读第 1 页。result.total 是有数据的页数，result.last_page 是帖子条数。

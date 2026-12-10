@@ -112,24 +112,24 @@ function killChild(child: ChildProcess): void {
 }
 
 async function main(): Promise<void> {
-  const root = fileURLToPath(new URL('..', import.meta.url))
+  const root = fileURLToPath(new URL('../..', import.meta.url))
   const entry = fileURLToPath(new URL('./archive-server.ts', import.meta.url))
   const running = watchServer({
     args: [entry, ...process.argv.slice(2)],
     cwd: root,
     files: [
       entry,
-      path.join(root, 'src', 'archive.ts'),
-      path.join(root, 'src', 'atomic-file.ts'),
-      path.join(root, 'src', 'publication-stamp.ts'),
-      path.join(root, 'src', 'incremental.ts'),
-      path.join(root, 'src', 'archive-lock.ts'),
-      path.join(root, 'src', 'content-similarity.ts'),
-      path.join(root, 'src', 'archive-builder-stamp.ts'),
-      path.join(root, 'src', 'crawler.ts'),
-      path.join(root, 'src', 'deleted-posts.ts'),
-      path.join(root, 'src', 'post-list-change.ts'),
-      path.join(root, 'src', 'archive-template.html'),
+      path.join(root, 'src/archive/archive.ts'),
+      path.join(root, 'src/shared/atomic-file.ts'),
+      path.join(root, 'src/archive/publication-stamp.ts'),
+      path.join(root, 'src/incremental/incremental.ts'),
+      path.join(root, 'src/archive/archive-lock.ts'),
+      path.join(root, 'src/archive/content-similarity.ts'),
+      path.join(root, 'src/archive/archive-builder-stamp.ts'),
+      path.join(root, 'src/crawler/crawler.ts'),
+      path.join(root, 'src/posts/deleted-posts.ts'),
+      path.join(root, 'src/posts/post-list-change.ts'),
+      path.join(root, 'src/archive/archive-template.html'),
     ],
   })
   process.on('SIGINT', () => running.stop())

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { firstDailyRun, formatShanghai, nextDailyRun, taskBoundary, twiceDailyRuns } from '../src/schedule-crawl.ts'
+import { firstDailyRun, formatShanghai, nextDailyRun, taskBoundary, twiceDailyRuns } from '../src/schedule/schedule-crawl.ts'
 
 test('first daily crawl is 09:00 Shanghai on the next calendar day', () => {
   const start = firstDailyRun(new Date('2026-12-10T00:09:24+08:00'), { hour: 9, minute: 0 })
@@ -29,6 +29,31 @@ test.each([
   const runs = twiceDailyRuns(new Date(now), { hour: 9, minute: 0 })
   expect(runs.map(formatShanghai)).toEqual([first, second])
   expect(runs[1].getTime() - runs[0].getTime()).toBe(12 * 60 * 60 * 1000)
+})
+
+test('scheduled crawl refreshes a token that expires before the next run', () => {
+  const now = Date.now()
+  const lead = SCHEDULE_TOKEN_LEAD_MINUTES * 60_000
+  const payload = (msFromNow: number) => {
+    const body = Buffer.from(JSON.stringify({ exp: Math.floor((now + msFromNow) / 1000) })).toString('base64url')
+    return `aaa.${body}.ccc`
+  }
+  expect(SCHEDULE_TOKEN_LEAD_MINUTES).toBe(12 * 60)
+  expect(tokenNeedsRefresh(payload(11 * 60 * 60_000), 'valid', now, lead)).toBe(true)
+  expect(tokenNeedsRefresh(payload(13 * 60 * 60_000), 'valid', now, lead)).toBe(false)
+  expect(tokenNeedsRefresh(payload(60 * 60_000), 'rejected', now, lead)).toBe(true)
+  const args = scheduledRefreshArgs('A:/repo')
+  expect(args[0]?.replaceAll('\\', '/')).toBe('A:/repo/src/refresh-tokens.ts')
+  expect(args.slice(1)).toEqual(['--once', '--lead-minutes', '720'])
+})
+
+test('crawl env drops site tokens and profile PATH entries are prepended once', () => {
+  const env = envForCrawl({ PATH: 'C:\\Windows', IDH166_AUTH_TOKEN: 'old', YQ141_AUTH_TOKEN: 'old', CRAWL_SITES: 'idh166.com' })
+  expect(env.IDH166_AUTH_TOKEN).toBeUndefined()
+  expect(env.YQ141_AUTH_TOKEN).toBeUndefined()
+  expect(env.CRAWL_SITES).toBe('idh166.com')
+  expect(pathListFromProfile('C:\\User\\shims\r\n---\r\nC:\\Windows\\System32\r\n')).toBe('C:\\User\\shims;C:\\Windows\\System32')
+  expect(mergeMissingPath('C:\\Windows', 'C:\\User\\shims;C:\\Windows')).toBe('C:\\User\\shims;C:\\Windows')
 })
 
 test('custom schedule wraps past midnight and preserves minutes', () => {

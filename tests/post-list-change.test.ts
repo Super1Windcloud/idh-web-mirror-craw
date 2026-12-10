@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { changedListFields, contentKey, groupMatchSignature, listedVersionDeleted } from '../src/post-list-change.ts'
+import { changedListFields, contentKey, groupMatchSignature, listedVersionDeleted } from '../src/posts/post-list-change.ts'
 
 test('unchanged list row matches detail content, media and topic name', () => {
   const live = { content: '同一篇', media: ['/a.jpg'], video: null, topicName: '澳門HJ', phone: '123' }

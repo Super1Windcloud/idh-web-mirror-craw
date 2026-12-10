@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { assertTokensUsable, checkAuthToken, formatTokenCheck } from '../src/check-tokens.ts'
+import { assertTokensUsable, checkAuthToken, formatTokenCheck } from '../src/auth/check-tokens.ts'
 
 const entry = { site: 'idh166.com', envKey: 'IDH166_AUTH_TOKEN', token: 'secret-token-value' }
 

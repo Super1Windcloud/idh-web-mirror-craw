@@ -2,8 +2,8 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { expect, test } from 'vitest'
-import { auditDeletedContentKeys, pruneDeletedContentKeys } from '../src/deleted-content-key.ts'
-import { contentKey } from '../src/post-list-change.ts'
+import { auditDeletedContentKeys, pruneDeletedContentKeys } from '../src/posts/deleted-content-key.ts'
+import { contentKey } from '../src/posts/post-list-change.ts'
 
 const alpha = { id: 7, content: 'alpha' }
 const alphaKey = contentKey(alpha)

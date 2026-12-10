@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { CONTENT_SIMILARITY_THRESHOLD, contentSimilar, groupIndexes, orderByPreferredSite, preferredSourceRank } from '../src/content-similarity.ts'
+import { CONTENT_SIMILARITY_THRESHOLD, contentSimilar, groupIndexes, orderByPreferredSite, preferredSourceRank } from '../src/archive/content-similarity.ts'
 
 const shared = '同一篇正文'.repeat(80)
 

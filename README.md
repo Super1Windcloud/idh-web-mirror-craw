@@ -41,6 +41,8 @@ npm run login -- yq141.com
 
 `npm run login` 会依次登录两站。验证码图片交给本机 `grok` CLI 识别；识别失败且当前是交互终端时，再打开命令打印的图片路径并手工输入。识别错误会换一张图重试，最多 3 次。成功后命令会更新 `.env` 中对应的 `*_AUTH_TOKEN`。可用 `GROK_BIN` 指定 grok 可执行文件。
 
+`just schedule-crawl` 每次增量归档前先检查两站 token。缺失、被拒绝或 12 小时内到期时，走与 `just login` 相同的验证码登录并写回 `.env`，然后再抓取。计划任务进程的 PATH 若没有 grok，会补上当前用户的用户与系统 PATH。
+
 `crawl` 和 `crawl:posts` 会把各自的凭证用于对应站点的 API 请求。`crawl:firecrawl` 按匿名身份抓取站点，`FIRECRAWL_API_KEY` 用于调用 Firecrawl 服务。首次对照登录结果时可指定新目录，例如 `npm run crawl:posts -- --out data/authenticated`，以读取新的接口响应。
 
 ## 数据范围

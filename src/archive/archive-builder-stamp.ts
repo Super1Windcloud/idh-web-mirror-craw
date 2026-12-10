@@ -4,8 +4,8 @@ import { readFileSync } from 'node:fs'
 const builderFiles = [
   'archive.ts',
   'content-similarity.ts',
-  'crawler.ts',
-  'post-list-change.ts',
+  '../crawler/crawler.ts',
+  '../posts/post-list-change.ts',
   'publication-stamp.ts',
   'archive-template.html',
 ] as const
@@ -22,7 +22,7 @@ export function readArchiveBuilderStamp(): string {
   for (const name of builderFiles) {
     hash.update(name)
     hash.update('\0')
-    hash.update(readFileSync(new URL(`./${name}`, import.meta.url)))
+    hash.update(readFileSync(new URL(name, import.meta.url)))
   }
   return hash.digest('hex')
 }

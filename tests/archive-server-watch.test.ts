@@ -3,7 +3,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { expect, test } from 'vitest'
-import { watchServer } from '../src/archive-server-watch.ts'
+import { watchServer } from '../src/archive/archive-server-watch.ts'
 
 const holdScript = `
 import fs from 'node:fs'

@@ -2,11 +2,11 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { expect, test } from 'vitest'
-import { archiveBuilderStamp, ArchiveBuilderStaleError } from '../src/archive-builder-stamp.ts'
-import { deleteArchivePosts, publishIncrementalArchive } from '../src/archive.ts'
-import type { CrawlOptions } from '../src/crawler.ts'
-import { readDeletedPostKeys, recordDeletedPosts } from '../src/deleted-posts.ts'
-import { contentKey } from '../src/post-list-change.ts'
+import { archiveBuilderStamp, ArchiveBuilderStaleError } from '../src/archive/archive-builder-stamp.ts'
+import { deleteArchivePosts, publishIncrementalArchive } from '../src/archive/archive.ts'
+import type { CrawlOptions } from '../src/crawler/crawler.ts'
+import { readDeletedPostKeys, recordDeletedPosts } from '../src/posts/deleted-posts.ts'
+import { contentKey } from '../src/posts/post-list-change.ts'
 
 async function fixture(): Promise<string> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-delete-'))

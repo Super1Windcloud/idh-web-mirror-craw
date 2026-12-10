@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { captchaFromGrokStdout, grokCaptchaArgs, grokFailureDetail, isCaptchaMismatch, normalizeCaptchaReading } from '../src/login-captcha.ts'
+import { captchaFromGrokStdout, grokCaptchaArgs, grokFailureDetail, isCaptchaMismatch, normalizeCaptchaReading } from '../src/auth/login-captcha.ts'
 
 test('a grok JSON result becomes the captcha characters', () => {
   expect(captchaFromGrokStdout('{"text":" bnm6 ","stopReason":"end_turn"}')).toBe('bnm6')

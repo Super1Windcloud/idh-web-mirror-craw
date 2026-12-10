@@ -1,4 +1,4 @@
-import { pinArchiveRoot } from './incremental.ts'
+import { pinArchiveRoot } from '../incremental/incremental.ts'
 import { createReadStream, watch, type FSWatcher } from 'node:fs'
 import http from 'node:http'
 import fs from 'node:fs/promises'

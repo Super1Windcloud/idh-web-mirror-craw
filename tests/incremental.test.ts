@@ -2,9 +2,9 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
-import { crawlSites, DEFAULT_OPTIONS, SiteCrawler } from '../src/crawler.ts'
-import { findLocalPostIds, writeIfAbsent } from '../src/incremental.ts'
-import { contentKey } from '../src/post-list-change.ts'
+import { crawlSites, DEFAULT_OPTIONS, SiteCrawler } from '../src/crawler/crawler.ts'
+import { findLocalPostIds, writeIfAbsent } from '../src/incremental/incremental.ts'
+import { contentKey } from '../src/posts/post-list-change.ts'
 
 test('findLocalPostIds reads archive details and merged rows without other hosts', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'incremental-'))

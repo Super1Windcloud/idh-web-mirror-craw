@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
-import type { TokenCheck } from '../src/check-tokens.ts'
-import { sitesDueForLogin, tokenNeedsRefresh } from '../src/refresh-tokens.ts'
+import type { TokenCheck } from '../src/auth/check-tokens.ts'
+import { sitesDueForLogin, tokenNeedsRefresh } from '../src/auth/refresh-tokens.ts'
 
 function tokenExpiringIn(msFromNow: number): string {
   const payload = Buffer.from(JSON.stringify({ exp: Math.floor((Date.now() + msFromNow) / 1000) })).toString('base64url')

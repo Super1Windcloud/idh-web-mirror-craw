@@ -2,7 +2,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { expect, test } from 'vitest'
-import { ARCHIVE_LOCK_FILE, withArchiveLock } from '../src/archive-lock.ts'
+import { ARCHIVE_LOCK_FILE, withArchiveLock } from '../src/archive/archive-lock.ts'
 
 test('withArchiveLock runs the body and deletes the lock', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-lock-'))
