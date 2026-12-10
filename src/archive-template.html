@@ -120,7 +120,7 @@
   .expand { color: var(--accent); border: 0; padding: 0; min-height: 34px; display: block; margin: 8px 0 -4px; background: none; font-size: .87rem; font-weight: 600; }
   button { cursor: pointer; }
   button:disabled { color: var(--muted); opacity: .52; cursor: default; }
-  body[data-busy='true'] .feed, body[data-viewer='true'] .feed, body[data-dialog='true'] .feed { overflow: hidden; }
+  body[data-busy='true'] .feed, body[data-dialog='true'] .feed { overflow: hidden; }
   #busy {
     position: fixed;
     inset: 0;
@@ -685,6 +685,23 @@
     viewerImage.src = frame.path
     viewerImage.alt = '第 ' + (frame.imageIndex + 1) + ' 张，共 ' + frame.imageCount + ' 张'
     viewerCount.textContent = (frame.imageIndex + 1) + ' / ' + frame.imageCount
+    followViewerPost(frame.key)
+  }
+
+  function followViewerPost(key) {
+    let article = null
+    for (const item of gallery.querySelectorAll('article')) {
+      if (item.dataset.key === key) {
+        article = item
+        break
+      }
+    }
+    if (!article)
+      return
+    const delta = article.getBoundingClientRect().top - feed.getBoundingClientRect().top
+    if (Math.abs(delta) < 2)
+      return
+    feed.scrollTop += delta
   }
 
   function openViewer(post, index) {
@@ -697,7 +714,7 @@
       for (let imageIndex = 0; imageIndex < images.length; imageIndex++) {
         if (start < 0 && item === post && imageIndex === index)
           start = frames.length
-        frames.push({ path: images[imageIndex].path, imageIndex, imageCount: images.length })
+        frames.push({ path: images[imageIndex].path, imageIndex, imageCount: images.length, key: postKey(item) })
       }
     }
     if (start < 0) {
@@ -705,7 +722,7 @@
       if (!images[index])
         return
       for (let imageIndex = 0; imageIndex < images.length; imageIndex++)
-        frames.push({ path: images[imageIndex].path, imageIndex, imageCount: images.length })
+        frames.push({ path: images[imageIndex].path, imageIndex, imageCount: images.length, key: postKey(post) })
       start = index
     }
     viewerFrames = frames
