@@ -22,6 +22,7 @@ interface ArchivePost extends Omit<PostImageRecord, 'contentKey'> {
 type ArchiveInput = PostImageRecord & Partial<Pick<ArchivePost, 'sources' | 'places' | 'video'>>
 
 const POST_DATA_SLOT = '<!-- ARCHIVE_POSTS -->'
+export const PENDING_ARCHIVE_INDEX = '.incremental-index.pending'
 
 async function crawlSite(site: string, options: CrawlOptions): Promise<PostImageRecord[]> {
   const host = site.toLowerCase()
@@ -213,17 +214,21 @@ async function readPreviousMerged(file: string): Promise<string | null> {
   }
 }
 
-async function commitArchivePair(outDir: string, html: string, posts: readonly unknown[], previousMerged: string | null): Promise<void> {
+async function commitArchivePair(outDir: string, html: string, posts: readonly unknown[], previousMerged: string | null, pendingIndex?: string): Promise<void> {
   const mergedPath = path.join(outDir, 'posts-merged.jsonl')
   const htmlPath = path.join(outDir, 'index.html')
   const mergedBody = posts.length ? `${posts.map(post => JSON.stringify(post)).join('\n')}\n` : ''
+  if (pendingIndex) await fs.writeFile(pendingIndex, html)
   await writeAtomic(mergedPath, mergedBody)
   try {
-    await writeAtomic(htmlPath, html)
+    if (pendingIndex) await fs.rename(pendingIndex, htmlPath)
+    else await writeAtomic(htmlPath, html)
   }
   catch (error) {
     if (previousMerged !== null)
       await writeAtomic(mergedPath, previousMerged).catch(() => {})
+    else
+      await fs.rm(mergedPath, { force: true })
     throw error
   }
 }
@@ -258,7 +263,7 @@ async function archivePageMatches(archiveRoot: string, mergedText: string): Prom
   }
 }
 
-async function writeArchiveFiles(posts: PostImageRecord[], outDir: string, log: (message: string) => void): Promise<void> {
+async function writeArchiveFiles(posts: PostImageRecord[], outDir: string, log: (message: string) => void, pendingIndex?: string): Promise<void> {
   archiveBuilderStamp.assertCurrent()
   const template = await fs.readFile(new URL('./archive-template.html', import.meta.url), 'utf8')
   if (!template.includes(POST_DATA_SLOT))
@@ -268,7 +273,7 @@ async function writeArchiveFiles(posts: PostImageRecord[], outDir: string, log: 
   const data = JSON.stringify(archivePosts).replaceAll('<', '\\u003c')
   const html = template.replace(POST_DATA_SLOT, () => data)
   const mergedPath = path.join(outDir, 'posts-merged.jsonl')
-  await commitArchivePair(outDir, html, archivePosts, await readPreviousMerged(mergedPath))
+  await commitArchivePair(outDir, html, archivePosts, await readPreviousMerged(mergedPath), pendingIndex)
   log(`archive ${sorted.length} posts -> ${archivePosts.length} content groups -> ${path.join(outDir, 'index.html')}`)
 }
 
@@ -591,7 +596,7 @@ function versionIsDeleted(version: StoredVersion, site: string, records: readonl
   return version.original && mine.some(record => !record.contentKey)
 }
 
-export async function publishIncrementalArchive(sites: string[], options: CrawlOptions, { crawlIncomplete = false, runId }: { crawlIncomplete?: boolean; runId?: string } = {}): Promise<'published' | 'unchanged' | 'incomplete'> {
+export async function publishIncrementalArchive(sites: string[], options: CrawlOptions, { crawlIncomplete = false, runId, trackIndexRename = false }: { crawlIncomplete?: boolean; runId?: string; trackIndexRename?: boolean } = {}): Promise<'published' | 'unchanged' | 'incomplete'> {
   const archiveRoot = options.archiveRoot ?? archiveRootFor(options.outDir)
   await recoverArchiveDeletion(archiveRoot)
   const selected = [...new Set(sites.map(site => site.toLowerCase()))].sort()
@@ -688,7 +693,7 @@ export async function publishIncrementalArchive(sites: string[], options: CrawlO
   const unchanged = added.length === 0 && !archiveChanged && (!cached || cached.builder === archiveBuilderStamp.loaded)
     && await archivePageMatches(archiveRoot, mergedText)
   if (!unchanged)
-    await writeArchiveFiles(posts, archiveRoot, options.log)
+    await writeArchiveFiles(posts, archiveRoot, options.log, trackIndexRename ? path.join(archiveRoot, PENDING_ARCHIVE_INDEX) : undefined)
   for (const post of posts) {
     for (const image of post.images) {
       if (image.path) continue

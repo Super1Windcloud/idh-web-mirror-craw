@@ -3,7 +3,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { withArchiveLock } from '../archive/archive-lock.ts'
-import { publishIncrementalArchive, recoverArchiveDeletion } from '../archive/archive.ts'
+import { PENDING_ARCHIVE_INDEX, publishIncrementalArchive, recoverArchiveDeletion } from '../archive/archive.ts'
 import { crawlSites, type CrawlOptions, type SiteReport } from '../crawler/crawler.ts'
 import { pinArchiveRoot } from './incremental.ts'
 import { deletedPostFiles } from '../posts/deleted-posts.ts'
@@ -64,6 +64,7 @@ interface PendingRun {
   startedAt: string
   finishedAt?: string
   publication?: 'published' | 'unchanged' | 'incomplete'
+  tracksIndexRename?: true
 }
 
 function restorePublication(run: PendingRun, text: string, fromCache = false): void {
@@ -91,6 +92,10 @@ export async function crawlAndPublish(sites: string[], options: CrawlOptions, pr
     return stage
   }
   const pending = path.join(work, 'ready.json')
+  // Only this archive's serialized crawler owns this file. Its rename onto index.html
+  // both publishes the final index and leaves durable evidence in a tracked run.
+  const pendingIndex = path.join(root, PENDING_ARCHIVE_INDEX)
+  const indexWasPublished = async (run: PendingRun) => run.tracksIndexRename && await fileStamp(pendingIndex) === '-'
   const inputRevision = async () => JSON.stringify(await Promise.all([
     path.join(root, 'posts-merged.jsonl'), ...deletedPostFiles(options.outDir, root),
   ].map(fileStamp)))
@@ -131,7 +136,9 @@ export async function crawlAndPublish(sites: string[], options: CrawlOptions, pr
         const directory = path.join(stage, site)
         if (await fileStamp(directory) !== '-') await installDirectory(directory, path.join(root, site))
       }
-      run.publication = await publishIncrementalArchive(run.sites, { ...options, archiveRoot: root }, { crawlIncomplete: Boolean(run.error), runId: run.id })
+      run.publication = await publishIncrementalArchive(run.sites, { ...options, archiveRoot: root }, {
+        crawlIncomplete: Boolean(run.error), runId: run.id, trackIndexRename: run.tracksIndexRename,
+      })
       run.finishedAt = new Date().toISOString()
       await writeAtomic(pending, JSON.stringify(run))
       return true
@@ -146,8 +153,11 @@ export async function crawlAndPublish(sites: string[], options: CrawlOptions, pr
         restorePublication(run, await textOrEmpty(path.join(options.outDir, 'runs', run.id + '.json')))
         if (!run.publication)
           restorePublication(run, await textOrEmpty(path.join(root, '.publication-state.json')), true)
+        if (!run.publication && await indexWasPublished(run))
+          run.publication = 'published'
       }
       if (run.publication || await commit(run)) await finishReport(run)
+      if (run.tracksIndexRename) await fs.rm(pendingIndex, { force: true })
       await fs.rm(stage, { recursive: true, force: true })
     }
     for (const entry of await fs.readdir(work)) {
@@ -178,15 +188,25 @@ export async function crawlAndPublish(sites: string[], options: CrawlOptions, pr
         }
         run.reports = JSON.parse(summary).sites
       }
+      // Create the source before making the run replayable. Only a successful
+      // index rename removes it while ready.json is outstanding.
+      await fs.writeFile(pendingIndex, '')
+      run.tracksIndexRename = true
       await writeAtomic(pending, JSON.stringify(run))
       let committed: boolean
       try { committed = await commit(run) }
       catch (error) {
-        if (!run.publication)
+        if (!run.publication && await indexWasPublished(run)) {
+          run.publication = 'published'
+          run.finishedAt = new Date().toISOString()
+          await logRun(run, run.error ? 'partial' : 'published', run.error)
+        }
+        else if (!run.publication)
           await logRun(run, 'publish-failed', error instanceof Error ? error.message : String(error))
         throw error
       }
       if (committed) await finishReport(run)
+      await fs.rm(pendingIndex, { force: true })
       await fs.rm(stage, { recursive: true, force: true })
       if (!committed) continue
       if (run.error) throw new Error(run.error)

@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -47,7 +46,7 @@ test('watchServer exits when the server process is killed', async () => {
   })
   try {
     const pid = Number(await waitForChange(pidFile))
-    spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+    process.kill(pid, 'SIGKILL')
     expect(await running.done).not.toBe(0)
   }
   finally {
@@ -74,6 +73,12 @@ test('watchServer restarts the server when a watched source file changes', async
     await fs.writeFile(source, 'two')
     const second = await waitForChange(pidFile, first)
     expect(second).not.toBe(first)
+    const replacement = path.join(root, 'replacement.txt')
+    await fs.writeFile(replacement, 'three')
+    await fs.rename(replacement, source)
+    const third = await waitForChange(pidFile, second)
+    await fs.writeFile(source, 'four')
+    expect(await waitForChange(pidFile, third)).not.toBe(third)
   }
   finally {
     running.stop()

@@ -18,7 +18,6 @@ export function watchServer(options: {
   env?: NodeJS.ProcessEnv
 }): ServerWatch {
   const cwd = options.cwd ?? process.cwd()
-  let child = spawnChild(options.args, cwd, options.env)
   let restarting = false
   let settled = false
   let stopRequested = false
@@ -27,6 +26,7 @@ export function watchServer(options: {
   const done = new Promise<number>((resolve) => {
     resolveDone = resolve
   })
+  const watchers: FSWatcher[] = []
 
   const finish = (code: number): void => {
     if (settled)
@@ -43,37 +43,58 @@ export function watchServer(options: {
       return
     if (restarting && !stopRequested) {
       restarting = false
-      child = spawnChild(options.args, cwd, options.env)
-      child.on('exit', onExit)
+      child = startChild()
       return
     }
-    if (child.exitCode === null && child.signalCode === null)
-      killChild(child)
     finish(stopRequested ? 0 : code ?? 1)
   }
 
-  child.on('exit', onExit)
+  function startChild(): ChildProcess {
+    const server = spawn(process.execPath, options.args, {
+      cwd, env: options.env, stdio: 'inherit', windowsHide: true,
+    })
+    server.once('error', () => finish(1))
+    server.once('exit', onExit)
+    return server
+  }
 
   const scheduleRestart = (): void => {
     if (settled || stopRequested)
       return
     clearTimeout(restartTimer)
     restartTimer = setTimeout(() => {
-      if (settled || stopRequested)
+      if (settled || stopRequested || restarting)
         return
       restarting = true
-      killChild(child)
+      child.kill()
     }, 150)
   }
 
-  const watchers: FSWatcher[] = []
+  // Editors can replace the watched file on save. Watch its directory so that
+  // later saves of the replacement file continue to trigger a restart.
+  const fileKey = (name: string) => process.platform === 'win32' ? name.toLowerCase() : name
+  const directories = new Map<string, Set<string>>()
   for (const file of options.files ?? []) {
-    const watcher = watch(file, scheduleRestart)
-    watcher.on('error', () => {
-      if (!settled)
-        stop()
-    })
-    watchers.push(watcher)
+    const absolute = path.resolve(file)
+    const directory = path.dirname(absolute)
+    const names = directories.get(directory) ?? new Set<string>()
+    names.add(fileKey(path.basename(absolute)))
+    directories.set(directory, names)
+  }
+  let child: ChildProcess
+  try {
+    for (const [directory, names] of directories) {
+      const watcher = watch(directory, (_event, filename) => {
+        if (!filename || names.has(fileKey(filename))) scheduleRestart()
+      })
+      watcher.on('error', stop)
+      watchers.push(watcher)
+    }
+    child = startChild()
+  }
+  catch (error) {
+    finish(1)
+    throw error
   }
 
   function stop(): void {
@@ -85,30 +106,10 @@ export function watchServer(options: {
       finish(0)
       return
     }
-    killChild(child)
+    child.kill()
   }
 
   return { done, stop }
-}
-
-function spawnChild(args: string[], cwd: string, env: NodeJS.ProcessEnv | undefined): ChildProcess {
-  return spawn(process.execPath, args, {
-    cwd,
-    env,
-    stdio: 'inherit',
-    windowsHide: true,
-  })
-}
-
-function killChild(child: ChildProcess): void {
-  const pid = child.pid
-  if (!pid)
-    return
-  if (process.platform === 'win32') {
-    spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
-    return
-  }
-  child.kill('SIGTERM')
 }
 
 async function main(): Promise<void> {

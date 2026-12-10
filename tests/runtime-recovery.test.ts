@@ -264,6 +264,55 @@ test('a failed preflight records a run without publishing', async () => {
   await expect(fs.access(path.join(await pinArchiveRoot(options.outDir), 'index.html'))).rejects.toThrow()
 })
 
+test.each([true, false])('a cache write failure preserves publication and later deletions (history writable: %s)', async (historyWritable) => {
+  const options = await fixture()
+  options.outDir = path.join(options.outDir, 'data')
+  mockSite()
+  const root = await pinArchiveRoot(options.outDir)
+  const pending = path.join(path.dirname(root), '.' + path.basename(root) + '-crawl-work', 'ready.json')
+  const rename = fs.rename
+  const fault = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+    if (to === path.join(root, '.publication-state.json')) throw new Error('fixture cache write failure')
+    if (!historyWritable && path.dirname(String(to)) === path.join(options.outDir, 'runs'))
+      throw new Error('fixture history write failure')
+    return rename(from, to)
+  })
+  await expect(crawlAndPublish([host], options)).rejects.toThrow(historyWritable ? 'fixture cache write failure' : 'fixture history write failure')
+  fault.mockRestore()
+  const run = JSON.parse(await fs.readFile(pending, 'utf8'))
+  const history = path.join(options.outDir, 'runs', run.id + '.json')
+  if (historyWritable)
+    expect(JSON.parse(await fs.readFile(history, 'utf8')).status).toBe('published')
+  else
+    await expect(fs.access(history)).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(JSON.parse(await fs.readFile(path.join(root, 'posts-merged.jsonl'), 'utf8')).id).toBe(post.id)
+  expect(await fs.readFile(path.join(root, 'index.html'), 'utf8')).toContain(post.content)
+  await deleteArchivePosts(root, [{ site: host, id: post.id, contentKey: contentKey(post) }])
+  await crawlAndPublish([host], options)
+  expect(JSON.parse(await fs.readFile(history, 'utf8'))).toMatchObject({ status: 'published', runId: run.id })
+  expect(await fs.readFile(path.join(root, 'posts-merged.jsonl'), 'utf8')).toBe('')
+})
+
+test('a failed first HTML rename leaves the run unpublished and retryable', async () => {
+  const options = await fixture()
+  options.outDir = path.join(options.outDir, 'data')
+  mockSite()
+  const root = await pinArchiveRoot(options.outDir)
+  const rename = fs.rename
+  const fault = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+    if (to === path.join(root, 'index.html')) throw new Error('fixture index rename failure')
+    return rename(from, to)
+  })
+  await expect(crawlAndPublish([host], options)).rejects.toThrow('fixture index rename failure')
+  fault.mockRestore()
+  const first = JSON.parse(await fs.readFile(path.join(options.outDir, 'summary.json'), 'utf8'))
+  expect(first.status).toBe('publish-failed')
+  await expect(fs.access(path.join(root, 'posts-merged.jsonl'))).rejects.toMatchObject({ code: 'ENOENT' })
+  await crawlAndPublish([host], options)
+  const history = JSON.parse(await fs.readFile(path.join(options.outDir, 'runs', first.runId + '.json'), 'utf8'))
+  expect(history.status).toBe('published')
+})
+
 test.each(['history', 'summary'])('recovers a failed %s report without republishing the archive', async (target) => {
   const options = await fixture()
   options.outDir = path.join(options.outDir, 'data')
