@@ -1,8 +1,10 @@
+import { writeAtomic } from './atomic-file.ts'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
 import { archiveBuilderStamp } from './archive-builder-stamp.ts'
+import { publicationStamp } from './publication-stamp.ts'
 import { withArchiveLock } from './archive-lock.ts'
 import { comparePostImages, type CrawlOptions, type PostImageRecord, mediaRelativePath, postTags, SiteCrawler } from './crawler.ts'
 import { readDeletedPosts, recordDeletedPosts, type DeletedPost } from './deleted-posts.ts'
@@ -237,6 +239,9 @@ async function archivePageMatches(archiveRoot: string, mergedText: string): Prom
   catch {
     return false
   }
+  const template = await fs.readFile(new URL('./archive-template.html', import.meta.url), 'utf8')
+  const [prefix, suffix] = template.split(POST_DATA_SLOT)
+  if (!suffix || !html.startsWith(prefix) || !html.endsWith(suffix)) return false
   const marker = 'id="post-data">'
   const open = html.indexOf(marker)
   const close = open < 0 ? -1 : html.indexOf('</script>', open)
@@ -273,6 +278,13 @@ async function writeArchiveFiles(posts: PostImageRecord[], outDir: string, log: 
 export async function rebuildArchiveIndex(outDir: string): Promise<number> {
   archiveBuilderStamp.assertCurrent()
   const root = path.resolve(outDir)
+  return withArchiveLock(root, async () => {
+    await recoverArchiveDeletion(root)
+    return rebuildIndexUnlocked(root)
+  })
+}
+
+async function rebuildIndexUnlocked(root: string): Promise<number> {
   const merged = await fs.readFile(path.join(root, 'posts-merged.jsonl'), 'utf8')
   const posts: ArchiveInput[] = []
   for (const line of merged.split(/\r?\n/)) {
@@ -286,8 +298,7 @@ export async function rebuildArchiveIndex(outDir: string): Promise<number> {
   posts.sort(comparePostImages)
   const archivePosts = await buildArchivePosts(posts, root)
   const data = JSON.stringify(archivePosts).replaceAll('<', '\\u003c')
-  await writeAtomic(path.join(root, 'posts-merged.jsonl'), archivePosts.map(post => `${JSON.stringify(post)}\n`).join(''))
-  await writeAtomic(path.join(root, 'index.html'), template.replace(POST_DATA_SLOT, () => data))
+  await commitArchivePair(root, template.replace(POST_DATA_SLOT, () => data), archivePosts, merged)
   return archivePosts.length
 }
 
@@ -295,6 +306,7 @@ export async function crawlPostArchive(sites: string[], options: CrawlOptions): 
   if (options.incremental)
     throw new Error('incremental crawl cannot rewrite the archive')
   await withArchiveLock(options.outDir, async () => {
+    await recoverArchiveDeletion(options.outDir)
     const posts: PostImageRecord[] = []
     for (const site of new Set(sites)) {
       for (const post of await crawlSite(site, options))
@@ -582,9 +594,25 @@ function versionIsDeleted(version: StoredVersion, site: string, records: readonl
   return version.original && mine.some(record => !record.contentKey)
 }
 
-export async function publishIncrementalArchive(sites: string[], options: CrawlOptions, { crawlIncomplete = false } = {}): Promise<void> {
-  const archiveRoot = archiveRootFor(options.outDir)
-  const deleted = await readDeletedPosts(options.outDir)
+export async function publishIncrementalArchive(sites: string[], options: CrawlOptions, { crawlIncomplete = false } = {}): Promise<'published' | 'unchanged' | 'incomplete'> {
+  const archiveRoot = options.archiveRoot ?? archiveRootFor(options.outDir)
+  await recoverArchiveDeletion(archiveRoot)
+  const selected = [...new Set(sites.map(site => site.toLowerCase()))].sort()
+  const cacheFile = path.join(archiveRoot, '.publication-state.json')
+  const cachedText = await readPreviousMerged(cacheFile)
+  let cached: { stamp: string; builder: string; missing: string[] } | undefined
+  try {
+    const parsed = JSON.parse(cachedText ?? 'null')
+    if (parsed && typeof parsed.stamp === 'string' && Array.isArray(parsed.missing) && parsed.missing.every((file: unknown) => typeof file === 'string'))
+      cached = parsed
+  }
+  catch { /* regenerate a damaged derived cache */ }
+  archiveBuilderStamp.assertCurrent()
+  if (cached?.builder === archiveBuilderStamp.loaded &&
+      cached.stamp === await publicationStamp(options.outDir, archiveRoot, selected, cached.missing))
+    return 'unchanged'
+  const missing = new Set<string>()
+  const deleted = await readDeletedPosts(options.outDir, archiveRoot)
   const mergedPath = path.join(archiveRoot, 'posts-merged.jsonl')
   let mergedText = ''
   try {
@@ -625,7 +653,7 @@ export async function publishIncrementalArchive(sites: string[], options: CrawlO
   }
   const present = new Set(kept.flatMap(mergedIdentities))
   const added: PostImageRecord[] = []
-  for (const site of new Set(sites.map(value => value.toLowerCase()))) {
+  for (const site of selected) {
     for (const version of await loadSiteVersions(options.outDir, archiveRoot, site)) {
       if (typeof version.post.id !== 'number' || versionIsDeleted(version, site, deleted))
         continue
@@ -658,12 +686,27 @@ export async function publishIncrementalArchive(sites: string[], options: CrawlO
     }
   }
   if (crawlIncomplete && added.length === 0 && kept.length === 0 && !archiveChanged)
-    return
-  if (added.length === 0 && !archiveChanged && await archivePageMatches(archiveRoot, mergedText)) {
-    options.log(`archive unchanged -> ${path.join(archiveRoot, 'index.html')}`)
-    return
+    return 'incomplete'
+  const posts = [...kept, ...added]
+  const unchanged = added.length === 0 && !archiveChanged && (!cached || cached.builder === archiveBuilderStamp.loaded)
+    && await archivePageMatches(archiveRoot, mergedText)
+  if (!unchanged)
+    await writeArchiveFiles(posts, archiveRoot, options.log)
+  for (const post of posts) {
+    for (const image of post.images) {
+      if (image.path) continue
+      for (const site of new Set(rowSources(post).map(source => source.site))) {
+        const location = mediaLocation(archiveRoot, site, image.url)
+        if (location) {
+          missing.add(location.absolute)
+          missing.add(path.resolve(options.outDir, location.relative))
+        }
+      }
+    }
   }
-  await writeArchiveFiles([...kept, ...added], archiveRoot, options.log)
+  const stamp = await publicationStamp(options.outDir, archiveRoot, selected, [...missing])
+  await writeAtomic(cacheFile, JSON.stringify({ stamp, builder: archiveBuilderStamp.loaded, missing: [...missing] }))
+  return unchanged ? 'unchanged' : 'published'
 }
 
 export interface ArchiveSource {
@@ -686,23 +729,6 @@ function assertInside(root: string, candidate: string): string {
 
 function samePath(left: string, right: string): boolean {
   return path.normalize(left) === path.normalize(right)
-}
-
-async function writeAtomic(file: string, content: string): Promise<void> {
-  const temporary = `${file}.${process.pid}.${Date.now()}.part`
-  await fs.writeFile(temporary, content)
-  try {
-    await fs.rename(temporary, file)
-  }
-  catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    if (code !== 'EPERM' && code !== 'EEXIST') {
-      await fs.rm(temporary, { force: true })
-      throw error
-    }
-    await fs.rm(file, { force: true })
-    await fs.rename(temporary, file)
-  }
 }
 
 function sourceKey(source: ArchiveSource): string {
@@ -808,7 +834,12 @@ async function pruneManifest(outDir: string, site: string, removedIds: Set<numbe
 
 export async function deleteArchivePosts(outDir: string, sources: ArchiveSource[]): Promise<ArchiveSource[]> {
   archiveBuilderStamp.assertCurrent()
-  return withArchiveLock(path.resolve(outDir), () => deleteArchivePostsUnlocked(outDir, sources), 20_000)
+  return withArchiveLock(path.resolve(outDir), async () => {
+    const recovered = await recoverArchiveDeletion(outDir)
+    const removed = await deleteArchivePostsUnlocked(outDir, sources)
+    const requested = parseSources(sources)
+    return [...parseSources([...recovered.filter(item => requested.has(sourceKey(item))), ...removed]).values()]
+  }, 20_000)
 }
 
 async function deleteArchivePostsUnlocked(outDir: string, sources: ArchiveSource[]): Promise<ArchiveSource[]> {
@@ -873,11 +904,7 @@ async function deleteArchivePostsUnlocked(outDir: string, sources: ArchiveSource
     return []
 
   keptPosts.sort(comparePostImages)
-  const template = await fs.readFile(new URL('./archive-template.html', import.meta.url), 'utf8')
-  if (!template.includes(POST_DATA_SLOT))
-    throw new Error('Archive template is missing the post data slot')
   const archivePosts = await buildArchivePosts(keptPosts, root)
-  const html = template.replace(POST_DATA_SLOT, () => JSON.stringify(archivePosts).replaceAll('<', '\\u003c'))
   const tombstones: Array<{ site: string; id: number; contentKey?: string }> = []
   for (const source of present) {
     const files = detailFiles.get(sourceKey(source)) ?? []
@@ -892,24 +919,64 @@ async function deleteArchivePostsUnlocked(outDir: string, sources: ArchiveSource
       tombstones.push({ site: source.site, id: source.id, contentKey: contentKey(result) })
     }
   }
-  await recordDeletedPosts(root, tombstones)
-  await commitArchivePair(root, html, archivePosts, mergedText)
+  const journal: DeletionJournal = {
+    before: digest(mergedText), posts: archivePosts, tombstones, sources: present,
+    images: filesToDelete.map(file => path.relative(root, file)),
+  }
+  await writeAtomic(path.join(root, '.pending-deletion.json'), JSON.stringify(journal))
+  await finishDeletion(root, journal)
+  return present
+}
 
+interface DeletionJournal {
+  before: string
+  posts: ArchivePost[]
+  tombstones: ArchiveSource[]
+  sources: ArchiveSource[]
+  images: string[]
+}
+
+function digest(text: string): string {
+  return createHash('sha256').update(text).digest('hex')
+}
+
+// Called with the archive lock held. Every cleanup operation can be replayed.
+export async function recoverArchiveDeletion(root: string): Promise<ArchiveSource[]> {
+  const text = await readPreviousMerged(path.join(root, '.pending-deletion.json'))
+  if (text === null) return []
+  const journal = JSON.parse(text) as DeletionJournal
+  await finishDeletion(root, journal)
+  return journal.sources
+}
+
+async function finishDeletion(root: string, journal: DeletionJournal): Promise<void> {
+  const sources = parseSources(journal.sources)
+  const merged = journal.posts.map(post => JSON.stringify(post) + '\n').join('')
+  const previous = await fs.readFile(path.join(root, 'posts-merged.jsonl'), 'utf8')
+  if (digest(previous) !== journal.before && previous !== merged)
+    throw new Error('归档在删除恢复前被其他程序改写，已保留待处理记录')
+  const template = await fs.readFile(new URL('./archive-template.html', import.meta.url), 'utf8')
+  if (!template.includes(POST_DATA_SLOT))
+    throw new Error('Archive template is missing the post data slot')
+  const html = template.replace(POST_DATA_SLOT, () => JSON.stringify(journal.posts).replaceAll('<', '\\u003c'))
+  await recordDeletedPosts(root, [...parseSources(journal.tombstones).values()])
+  await commitArchivePair(root, html, journal.posts, previous)
+
+  const referenced = new Set(journal.posts.flatMap(post => post.images.flatMap(image => image.path ? [path.normalize(image.path)] : [])))
   const removedBySite = new Map<string, Set<number>>()
-  for (const source of present) {
-    if (keptPosts.some(post => post.site === source.site && post.id === source.id))
-      continue
+  for (const source of sources.values()) {
+    for (const file of await matchingDetailFiles(root, source))
+      await fs.rm(assertInside(root, file), { force: true })
+    if (journal.posts.some(post => rowSources(post).some(live => sameSiteId(live, source)))) continue
     const ids = removedBySite.get(source.site) ?? new Set<number>()
     ids.add(source.id)
     removedBySite.set(source.site, ids)
   }
-  for (const source of present) {
-    for (const file of detailFiles.get(sourceKey(source)) ?? [])
-      await fs.rm(assertInside(root, file), { force: true })
+  for (const relative of journal.images) {
+    if (!referenced.has(path.normalize(relative)))
+      await fs.rm(assertInside(root, path.resolve(root, relative)), { force: true })
   }
-  for (const file of filesToDelete)
-    await fs.rm(file, { force: true })
   for (const [site, ids] of removedBySite)
     await pruneManifest(root, site, ids)
-  return present
+  await fs.unlink(path.join(root, '.pending-deletion.json'))
 }

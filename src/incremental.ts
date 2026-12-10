@@ -1,5 +1,6 @@
 import type { Dirent } from 'node:fs'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { DETAIL_NAME } from './post-list-change.ts'
@@ -75,7 +76,7 @@ async function walk(dir: string, host: string, ids: Set<number>, depth: number):
       await addPostIds(path.join(dir, entry.name), host, ids, true)
       continue
     }
-    if (!entry.isDirectory())
+    if (!entry.isDirectory() || entry.name.startsWith('.'))
       continue
     if (entry.name.toLowerCase() === host) {
       const base = path.join(dir, entry.name)
@@ -93,9 +94,40 @@ async function walk(dir: string, host: string, ids: Set<number>, depth: number):
 export function archiveRootFor(outDir: string): string {
   const root = path.resolve(outDir)
   const nested = path.join(root, 'authenticated')
-  if (existsSync(path.join(nested, 'index.html')) || existsSync(path.join(nested, 'posts-merged.jsonl')))
-    return nested
-  return root
+  try {
+    const layout = readFileSync(path.join(root, '.archive-layout'), 'utf8').trim()
+    if (layout === '.') return root
+    if (layout === 'authenticated') return nested
+    throw new Error('Invalid archive layout')
+  }
+  catch (error) {
+    if (!isMissing(error)) throw error
+  }
+  if (existsSync(nested)) return nested
+  if (path.basename(root) !== 'data' || existsSync(path.join(root, 'posts-merged.jsonl')) || existsSync(path.join(root, 'index.html')))
+    return root
+  if (existsSync(root) && readdirSync(root, { withFileTypes: true }).some(entry =>
+    entry.isDirectory() && existsSync(path.join(root, entry.name, 'api', 'posts'))))
+    return root
+  return nested
+}
+
+export async function pinArchiveRoot(outDir: string): Promise<string> {
+  const root = path.resolve(outDir)
+  const marker = path.join(root, '.archive-layout')
+  const selected = archiveRootFor(root)
+  if (!existsSync(marker)) {
+    await fs.mkdir(root, { recursive: true })
+    const temporary = marker + '.' + randomUUID()
+    try {
+      await fs.writeFile(temporary, path.relative(root, selected) || '.', { flag: 'wx' })
+      await fs.link(temporary, marker).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'EEXIST') throw error
+      })
+    }
+    finally { await fs.rm(temporary, { force: true }) }
+  }
+  return archiveRootFor(root)
 }
 
 export function incrementalSiteDir(outDir: string, host: string, incremental: boolean): string {
@@ -105,9 +137,16 @@ export function incrementalSiteDir(outDir: string, host: string, incremental: bo
   return path.join(archiveRootFor(root), host)
 }
 
-export async function findLocalPostIds(root: string, host: string): Promise<Set<number>> {
+export async function findLocalPostIds(root: string, host: string, archiveRoot?: string): Promise<Set<number>> {
   const ids = new Set<number>()
-  await walk(path.resolve(root), host.toLowerCase(), ids, 0)
+  if (archiveRoot) {
+    for (const dir of new Set([path.resolve(root), archiveRoot])) {
+      await addDetailIds(path.join(dir, host, 'api', 'posts'), ids)
+      await addPostIds(path.join(dir, host, 'posts.jsonl'), host, ids, false)
+      await addPostIds(path.join(dir, 'posts-merged.jsonl'), host, ids, true)
+    }
+  }
+  else await walk(path.resolve(root), host.toLowerCase(), ids, 0)
   return ids
 }
 

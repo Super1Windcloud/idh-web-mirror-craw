@@ -1,10 +1,10 @@
 import { existsSync } from 'node:fs'
 import process from 'node:process'
-import { crawlPostArchive, publishIncrementalArchive } from './archive.ts'
-import { withArchiveLock } from './archive-lock.ts'
+import { crawlPostArchive } from './archive.ts'
+import { crawlAndPublish } from './incremental-run.ts'
 import { assertTokensUsable } from './check-tokens.ts'
-import { crawlSites, DEFAULT_OPTIONS, type CrawlOptions, type SiteReport, mergePostImages } from './crawler.ts'
-import { archiveRootFor } from './incremental.ts'
+import { crawlSites, DEFAULT_OPTIONS, type CrawlOptions, mergePostImages } from './crawler.ts'
+import { pinArchiveRoot } from './incremental.ts'
 import { configuredSiteTokens, siteAuthEntries } from './login.ts'
 
 interface CliArgs {
@@ -174,12 +174,12 @@ async function main(): Promise<void> {
     siteAuthTokens: args.firecrawl ? undefined : configuredSiteTokens(),
     log: msg => console.log(msg),
   }
-  if (args.incremental) {
+  const preflight = async () => {
     const requested = new Set(args.sites.map(site => site.toLowerCase()))
     await assertTokensUsable(siteAuthEntries().filter(entry => requested.has(entry.site.toLowerCase())))
   }
   if (args.archive) {
-    await crawlPostArchive(args.sites, options)
+    await crawlPostArchive(args.sites, { ...options, outDir: args.outDir ?? await pinArchiveRoot('data') })
     return
   }
   if (args.postsOnly) {
@@ -187,43 +187,17 @@ async function main(): Promise<void> {
     return
   }
   const reports = args.incremental
-    ? await crawlAndPublish(args.sites, options)
+    ? await crawlAndPublish(args.sites, options, preflight)
     : await crawlSites(args.sites, options)
 
   console.log('\n=== summary ===')
   for (const report of reports) {
     console.log(
-      `${report.site}: posts=${report.posts}/${report.postIds} comments=${report.comments} users=${report.users} `
+      `${report.site}: fetched=${report.fetchedThisRun} changedVersions=${report.newVersions} localPosts=${report.posts} listed=${report.postIds} comments=${report.comments} users=${report.users} `
       + `media=${report.media.downloaded} skipped=${report.media.skipped} failed=${report.media.failed} `
       + `bytes=${(report.media.bytes / 1024 / 1024).toFixed(1)}MB`,
     )
   }
-}
-
-async function crawlAndPublish(sites: string[], options: CrawlOptions): Promise<SiteReport[]> {
-  return withArchiveLock(archiveRootFor(options.outDir), async () => {
-    let crawlError: unknown
-    let reports: SiteReport[] = []
-    try {
-      reports = await crawlSites(sites, options)
-    }
-    catch (error) {
-      crawlError = error
-    }
-    try {
-      await publishIncrementalArchive(sites, options, { crawlIncomplete: Boolean(crawlError) })
-    }
-    catch (publishError) {
-      if (crawlError) {
-        options.log(publishError instanceof Error ? publishError.message : String(publishError))
-        throw crawlError
-      }
-      throw publishError
-    }
-    if (crawlError)
-      throw crawlError
-    return reports
-  })
 }
 
 main().catch((error) => {

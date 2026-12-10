@@ -3,6 +3,8 @@ import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
+import { pinArchiveRoot } from './incremental.ts'
+import { recoverArchiveDeletion } from './archive.ts'
 import { withArchiveLock } from './archive-lock.ts'
 import { pruneDeletedContentKeys } from './deleted-content-key.ts'
 import { formatShanghai, parseScheduleArgs, taskBoundary, twiceDailyRuns, type DailyClock } from './schedule-crawl.ts'
@@ -36,7 +38,7 @@ async function installTask(clock: DailyClock): Promise<void> {
 
 async function runPrune(): Promise<number> {
   const root = projectRoot()
-  const archiveDir = path.join(root, 'data', 'authenticated')
+  const archiveDir = await pinArchiveRoot(path.join(root, 'data'))
   const logPath = path.join(root, 'data', 'schedule-deleted-content-key.log')
   await mkdir(path.dirname(logPath), { recursive: true })
   const log = createWriteStream(logPath, { flags: 'a' })
@@ -47,7 +49,10 @@ async function runPrune(): Promise<number> {
   write(`[${new Date().toISOString()}] 开始核对 deleted-posts.jsonl`)
   let code = 0
   try {
-    const audit = await withArchiveLock(archiveDir, () => pruneDeletedContentKeys(archiveDir))
+    const audit = await withArchiveLock(archiveDir, async () => {
+      await recoverArchiveDeletion(archiveDir)
+      return pruneDeletedContentKeys(archiveDir)
+    })
     write(`有效 ${audit.valid}，无法对照 ${audit.unverified}，对不上 ${audit.mismatched}，删除无 contentKey ${audit.removed.length}`)
     for (const post of audit.removed)
       write(`已删除 ${post.site}#${post.id}`)

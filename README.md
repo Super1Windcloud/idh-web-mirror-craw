@@ -82,7 +82,11 @@ npm run crawl
 npm run crawl:incremental
 ```
 
-只补 `data` 目录里还没有的帖子，并把新帖写进 `data/authenticated` 后更新 `posts-merged.jsonl` 与 `index.html`。已有帖子以详情文件、`posts.jsonl` 和 `posts-merged.jsonl` 为准，不再请求详情、评论或媒体。已有帖子、图片和列表缓存不覆盖、不删除。`deleted-posts.jsonl` 里的帖子继续跳过，也不会回到页面。没有新帖时不改写 HTML。此命令不能和 `--refresh`、`--archive`、`--posts-only` 或 `--firecrawl` 一起用。
+首次增量运行会在输出目录写入 `.archive-layout` 固定归档位置。新的默认 `data` 使用 `data/authenticated`，已有的平铺归档继续使用原目录。增量、默认归档服务和计划核对共用此位置。
+
+增量任务在独立目录暂存网络结果，提交时复核归档和删除记录。同编号的新版本按内容指纹保存，缺图可补下载。发布缓存通过文件元数据检查输入、输出和缺失图片，输入无变化时跳过详情正文和 HTML 的读取。带 `--refresh` 的全量归档可重新生成页面。
+
+每次增量运行的结果写入 `runs/<runId>.json`，`summary.json` 指向最近一次结果（保存同一份 JSON）。`fetchedThisRun` 为本轮完成抓取的帖子数，`newVersions` 为本轮新写入的同编号变更版本数，`media.downloaded` 为本轮下载数。`status` 和 `publication` 记录执行与发布结果。删除中断时，后续删除、发布或定时核对会继续处理归档中的待清理记录。
 
 ### 帖子图文合并
 

@@ -52,17 +52,14 @@ export async function readDeletedPostFile(filePath: string): Promise<DeletedPost
   return posts
 }
 
-export function deletedPostFiles(outDir: string): string[] {
+export function deletedPostFiles(outDir: string, archiveRoot?: string): string[] {
   const root = path.resolve(outDir)
-  return [
-    path.join(root, DELETED_POSTS_FILE),
-    path.join(root, 'authenticated', DELETED_POSTS_FILE),
-  ]
+  return [...new Set([root, archiveRoot ?? path.join(root, 'authenticated')])].map(dir => path.join(dir, DELETED_POSTS_FILE))
 }
 
-export async function readDeletedPosts(outDir: string): Promise<DeletedPost[]> {
+export async function readDeletedPosts(outDir: string, archiveRoot?: string): Promise<DeletedPost[]> {
   const posts: DeletedPost[] = []
-  for (const file of deletedPostFiles(outDir))
+  for (const file of deletedPostFiles(outDir, archiveRoot))
     posts.push(...await readDeletedPostFile(file))
   return posts
 }

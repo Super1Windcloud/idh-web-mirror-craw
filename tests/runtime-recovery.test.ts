@@ -3,7 +3,9 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
-import { crawlPostArchive, deleteArchivePosts, publishIncrementalArchive } from '../src/archive.ts'
+import { crawlPostArchive, deleteArchivePosts, publishIncrementalArchive, recoverArchiveDeletion } from '../src/archive.ts'
+import { pinArchiveRoot } from '../src/incremental.ts'
+import { crawlAndPublish } from '../src/incremental-run.ts'
 import { ARCHIVE_LOCK_FILE, withArchiveLock } from '../src/archive-lock.ts'
 import { crawlSites, DEFAULT_OPTIONS } from '../src/crawler.ts'
 import { NativeCrawler } from '../src/native-crawler.ts'
@@ -141,4 +143,91 @@ test('body stalls abort JSON requests and remove incomplete media', async () => 
     server.closeAllConnections()
     await new Promise<void>(resolve => server.close(() => resolve()))
   }
+})
+
+test('layout survives missing indexes and a later nested directory', async () => {
+  const { outDir } = await fixture()
+  const data = path.join(outDir, 'data')
+  const nested = path.join(data, 'authenticated')
+  expect(await pinArchiveRoot(data)).toBe(nested)
+  await fs.mkdir(path.join(data, host, 'api', 'posts'), { recursive: true })
+  expect(await pinArchiveRoot(data)).toBe(nested)
+  const legacy = path.join(outDir, 'legacy')
+  expect(await pinArchiveRoot(legacy)).toBe(legacy)
+  await fs.mkdir(path.join(legacy, 'authenticated'))
+  expect(await pinArchiveRoot(legacy)).toBe(legacy)
+})
+
+test('queued cleanup finishes after the detail and visible row are already gone', async () => {
+  const options = await fixture()
+  mockSite()
+  await crawlSites([host], options)
+  await publishIncrementalArchive([host], options)
+  const file = path.join(options.outDir, host, 'media', 'picture.jpg')
+  const original = fs.rm
+  const failure = vi.spyOn(fs, 'rm').mockImplementation(async (name, options) => {
+    if (name === file) throw new Error('busy image')
+    return original(name, options)
+  })
+  const source = { site: host, id: post.id, contentKey: contentKey(post) }
+  await expect(deleteArchivePosts(options.outDir, [source])).rejects.toThrow('busy image')
+  expect(await fs.readFile(path.join(options.outDir, 'posts-merged.jsonl'), 'utf8')).toBe('')
+  failure.mockRestore()
+  await withArchiveLock(options.outDir, () => recoverArchiveDeletion(options.outDir))
+  await expect(fs.access(file)).rejects.toMatchObject({ code: 'ENOENT' })
+  await expect(fs.access(path.join(options.outDir, '.pending-deletion.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+test('incremental fetch allows deletion, rechecks its staged snapshot and writes run reports', async () => {
+  const options = await fixture()
+  options.outDir = path.join(options.outDir, 'data')
+  mockSite()
+  await crawlAndPublish([host], options)
+  const root = await pinArchiveRoot(options.outDir)
+  const summary = path.join(options.outDir, 'summary.json')
+  const first = JSON.parse(await fs.readFile(summary, 'utf8'))
+  expect(first.status).toBe('published')
+  expect(first.sites[0].fetchedThisRun).toBe(1)
+  const fetching = Promise.withResolvers<void>()
+  const proceed = Promise.withResolvers<void>()
+  let waited = false
+  const fetch = mockSite()
+  const impl = fetch.getMockImplementation()!
+  fetch.mockImplementation(async input => {
+    if (!waited && String(input).includes('lastPostNew')) {
+      waited = true
+      fetching.resolve()
+      await proceed.promise
+    }
+    return impl(input)
+  })
+  const running = crawlAndPublish([host], options)
+  await fetching.promise
+  try {
+    await deleteArchivePosts(root, [{ site: host, id: post.id, contentKey: contentKey(post) }])
+  }
+  finally { proceed.resolve() }
+  await running
+  expect(await fs.readFile(path.join(root, 'posts-merged.jsonl'), 'utf8')).toBe('')
+  const latest = JSON.parse(await fs.readFile(summary, 'utf8'))
+  expect(latest.sites[0].fetchedThisRun).toBe(0)
+  expect(latest.runId).not.toBe(first.runId)
+  const history = path.join(options.outDir, 'runs')
+  const statuses = await Promise.all((await fs.readdir(history)).map(async file => JSON.parse(await fs.readFile(path.join(history, file), 'utf8')).status))
+  expect(statuses).toContain('superseded')
+})
+
+test('unchanged publication skips detail bodies and HTML, then invalidates on an edited detail', async () => {
+  const options = await fixture()
+  mockSite()
+  await crawlSites([host], options)
+  await publishIncrementalArchive([host], options)
+  const detail = path.join(options.outDir, host, 'api', 'posts', 'post_7.json')
+  const read = vi.spyOn(fs, 'readFile')
+  expect(await publishIncrementalArchive([host], options)).toBe('unchanged')
+  const files = read.mock.calls.map(call => String(call[0]))
+  expect(files).not.toContain(detail)
+  expect(files).not.toContain(path.join(options.outDir, 'index.html'))
+  await fs.writeFile(detail, JSON.stringify({ code: 0, result: { ...post, title: 'changed' } }))
+  expect(await publishIncrementalArchive([host], options)).toBe('published')
 })

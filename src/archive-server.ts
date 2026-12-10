@@ -1,3 +1,4 @@
+import { pinArchiveRoot } from './incremental.ts'
 import { createReadStream, watch, type FSWatcher } from 'node:fs'
 import http from 'node:http'
 import fs from 'node:fs/promises'
@@ -19,9 +20,9 @@ export interface RunningArchiveServer {
   close: () => Promise<void>
 }
 
-function archiveRoot(): string {
+async function archiveRoot(): Promise<string> {
   const args = process.argv.slice(2)
-  let outDir = 'data/authenticated'
+  let outDir: string | undefined
   for (let index = 0; index < args.length; index++) {
     if (args[index] !== '--out')
       continue
@@ -30,7 +31,7 @@ function archiveRoot(): string {
       throw new Error('missing value for --out')
     outDir = value
   }
-  return path.resolve(outDir)
+  return outDir ? path.resolve(outDir) : pinArchiveRoot('data')
 }
 
 function contentType(file: string): string {
@@ -269,7 +270,7 @@ export async function startArchiveServer(root: string, port = 0): Promise<Runnin
 }
 
 async function main(): Promise<void> {
-  const root = archiveRoot()
+  const root = await archiveRoot()
   const port = Number(process.env.ARCHIVE_PORT ?? 33333)
   const server = await startArchiveServer(root, port)
   console.log(`archive ${server.url}`)

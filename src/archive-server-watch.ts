@@ -120,6 +120,10 @@ async function main(): Promise<void> {
     files: [
       entry,
       path.join(root, 'src', 'archive.ts'),
+      path.join(root, 'src', 'atomic-file.ts'),
+      path.join(root, 'src', 'publication-stamp.ts'),
+      path.join(root, 'src', 'incremental.ts'),
+      path.join(root, 'src', 'archive-lock.ts'),
       path.join(root, 'src', 'content-similarity.ts'),
       path.join(root, 'src', 'archive-builder-stamp.ts'),
       path.join(root, 'src', 'crawler.ts'),

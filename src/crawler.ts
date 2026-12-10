@@ -10,6 +10,8 @@ import { NativeCrawler, type RequestOptions, SiteAuthError } from './native-craw
 
 export interface CrawlOptions extends RequestOptions {
   outDir: string
+  archiveRoot?: string
+  stageDir?: string
   refresh: boolean
   downloadMedia: boolean
   includeVideo: boolean
@@ -30,6 +32,8 @@ export interface SiteReport {
   postIds: number
   posts: number
   postsFailed: number
+  fetchedThisRun: number
+  newVersions: number
   comments: number
   users: number
   media: {
@@ -247,6 +251,7 @@ export class SiteCrawler {
   private stats = {
     posts: 0,
     postsFailed: 0,
+    newVersions: 0,
     comments: 0,
     mediaDiscovered: 0,
     mediaDownloaded: 0,
@@ -259,24 +264,29 @@ export class SiteCrawler {
     this.host = host
     this.opts = opts
     this.log = opts.log
-    this.baseDir = incrementalSiteDir(opts.outDir, host, opts.incremental)
+    this.baseDir = opts.archiveRoot ? path.join(opts.archiveRoot, host) : incrementalSiteDir(opts.outDir, host, opts.incremental)
     this.apiDir = path.join(this.baseDir, 'api')
     this.mediaDir = path.join(this.baseDir, 'media')
     const origin = `https://${host}`
     this.http = opts.firecrawlApiKey
       ? new FirecrawlCrawler(origin, opts, opts.firecrawlApiKey)
       : new NativeCrawler(origin, opts, opts.siteAuthTokens?.get(host.toLowerCase()))
-    this.postsFile = new JsonlFile(path.join(this.baseDir, 'posts.jsonl'))
-    this.commentsFile = new JsonlFile(path.join(this.baseDir, 'comments.jsonl'))
-    this.usersFile = new JsonlFile(path.join(this.baseDir, 'users.jsonl'))
-    this.mediaFile = new JsonlFile(path.join(this.baseDir, 'media-manifest.jsonl'))
-    this.failuresFile = new JsonlFile(path.join(this.baseDir, 'failures.jsonl'))
+    const output = this.outputPath(this.baseDir)
+    this.postsFile = new JsonlFile(path.join(output, 'posts.jsonl'))
+    this.commentsFile = new JsonlFile(path.join(output, 'comments.jsonl'))
+    this.usersFile = new JsonlFile(path.join(output, 'users.jsonl'))
+    this.mediaFile = new JsonlFile(path.join(output, 'media-manifest.jsonl'))
+    this.failuresFile = new JsonlFile(path.join(output, 'failures.jsonl'))
+  }
+
+  private outputPath(file: string): string {
+    return this.opts.stageDir ? path.join(this.opts.stageDir, this.host, path.relative(this.baseDir, file)) : file
   }
 
   async run(): Promise<SiteReport> {
     const startedAt = new Date().toISOString()
     this.log(`[${this.host}] start -> ${this.baseDir}`)
-    await fs.mkdir(this.apiDir, { recursive: true })
+    await fs.mkdir(this.outputPath(this.apiDir), { recursive: true })
     await this.loadDeletedIds()
     await this.loadLocalPostIds()
     await this.loadState()
@@ -350,6 +360,8 @@ export class SiteCrawler {
       postIds: this.postIds.size,
       posts: this.postIdsDone.size,
       postsFailed: this.stats.postsFailed,
+      fetchedThisRun: this.stats.posts,
+      newVersions: this.stats.newVersions,
       comments: this.commentIdsDone.size,
       users: this.users.size,
       media: {
@@ -361,7 +373,7 @@ export class SiteCrawler {
       },
       failures: this.failures,
     }
-    const reportPath = path.join(this.baseDir, 'report.json')
+    const reportPath = this.outputPath(path.join(this.baseDir, 'report.json'))
     const reportBody = `${JSON.stringify(report, null, 2)}\n`
     if (this.opts.incremental)
       await writeIfAbsent(reportPath, reportBody)
@@ -373,7 +385,7 @@ export class SiteCrawler {
 
   async runPostImages(): Promise<PostImageRecord[]> {
     this.log(`[${this.host}] discovering public posts`)
-    await fs.mkdir(this.apiDir, { recursive: true })
+    await fs.mkdir(this.outputPath(this.apiDir), { recursive: true })
     await this.loadDeletedIds()
     await this.fetchStaticInfo(true)
     await this.fetchTopics(false)
@@ -600,7 +612,7 @@ export class SiteCrawler {
     const body = `${JSON.stringify(data, null, 1)}\n`
     if (this.opts.incremental) {
       if (!discover)
-        await writeIfAbsent(filePath, body)
+        await writeIfAbsent(this.outputPath(filePath), body)
       return data
     }
     await fs.mkdir(path.dirname(filePath), { recursive: true })
@@ -805,14 +817,14 @@ export class SiteCrawler {
   private async loadLocalPostIds(): Promise<void> {
     if (!this.opts.incremental)
       return
-    for (const id of await findLocalPostIds(this.opts.outDir, this.host))
+    for (const id of await findLocalPostIds(this.opts.outDir, this.host, this.opts.archiveRoot))
       this.localPostIds.add(id)
     this.log(`[${this.host}] local posts: ${this.localPostIds.size}`)
   }
 
   private async loadDeletedIds(): Promise<void> {
     const host = this.host.toLowerCase()
-    this.deletedRecords = (await readDeletedPosts(this.opts.outDir)).filter(post => post.site.toLowerCase() === host)
+    this.deletedRecords = (await readDeletedPosts(this.opts.outDir, this.opts.archiveRoot)).filter(post => post.site.toLowerCase() === host)
     for (const post of this.deletedRecords)
       this.deletedIds.add(post.id)
   }
@@ -941,7 +953,8 @@ export class SiteCrawler {
         if (this.deletionRecords(id).some(record => record.contentKey === key))
           return
         const file = path.join(dir, `post_${id}_${key}.json`)
-        await writeIfAbsent(file, `${JSON.stringify(res, null, 1)}\n`)
+        if (await writeIfAbsent(this.outputPath(file), `${JSON.stringify(res, null, 1)}\n`))
+          this.stats.newVersions++
       }
       else {
         res = await this.cachedJson(path.join(dir, `post_${id}.json`), () => this.http.getJson<PostDetailResponse>('post/detail', { id }))
@@ -1038,7 +1051,7 @@ export class SiteCrawler {
       const prev = merged.get(uid)
       merged.set(uid, prev ? { ...prev, ...user } : user)
     }
-    const file = path.join(this.baseDir, 'users.jsonl')
+    const file = this.outputPath(path.join(this.baseDir, 'users.jsonl'))
     if (this.opts.incremental) {
       const seen = new Set<number>()
       for (const user of existing) {
@@ -1129,9 +1142,9 @@ export class SiteCrawler {
           this.stats.mediaBytes += stat.size
           return
         }
-        if (stat?.isFile())
+        if (stat?.isFile() && !this.opts.stageDir)
           await fs.rm(task.filePath, { force: true })
-        const { bytes, contentType } = await this.http.downloadTo(task.url, task.filePath, imageOnly, this.opts.incremental)
+        const { bytes, contentType } = await this.http.downloadTo(task.url, this.outputPath(task.filePath), imageOnly, this.opts.incremental)
         this.stats.mediaDownloaded++
         this.stats.mediaBytes += bytes
         await this.mediaFile.append({
@@ -1217,9 +1230,9 @@ export async function crawlSites(sites: string[], options: CrawlOptions): Promis
   await fs.mkdir(options.outDir, { recursive: true })
   const summary = `${JSON.stringify({
     finishedAt: new Date().toISOString(),
-    sites: reports,
+    sites: reports, failures,
   }, null, 2)}\n`
-  const summaryPath = path.join(options.outDir, 'summary.json')
+  const summaryPath = path.join(options.stageDir ?? options.outDir, 'summary.json')
   if (options.incremental)
     await writeIfAbsent(summaryPath, summary)
   else
