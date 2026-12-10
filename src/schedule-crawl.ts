@@ -58,7 +58,7 @@ export function zonedDateTime(year: number, month: number, day: number, hour: nu
   return new Date(utc)
 }
 
-/** 注册时刻的「明天」09:00。当天即使还没到 9 点也不跑。 */
+/** 指定时刻在下一个日历日的执行时间。 */
 export function firstDailyRun(now: Date, clock: DailyClock, timeZone = TIME_ZONE): Date {
   const today = zonedParts(now, timeZone)
   const noon = zonedDateTime(today.year, today.month, today.day, 12, 0, timeZone)
@@ -66,13 +66,19 @@ export function firstDailyRun(now: Date, clock: DailyClock, timeZone = TIME_ZONE
   return zonedDateTime(tomorrow.year, tomorrow.month, tomorrow.day, clock.hour, clock.minute, timeZone)
 }
 
-/** 下一个 09:00。当前时刻还没到点则是今天，已经到点或过了则是明天。 */
+/** 指定时刻下一次执行的时间。 */
 export function nextDailyRun(now: Date, clock: DailyClock, timeZone = TIME_ZONE): Date {
   const today = zonedParts(now, timeZone)
   const todayRun = zonedDateTime(today.year, today.month, today.day, clock.hour, clock.minute, timeZone)
   if (todayRun.getTime() > now.getTime())
     return todayRun
   return firstDailyRun(now, clock, timeZone)
+}
+
+export function twiceDailyRuns(now: Date, clock: DailyClock): [Date, Date] {
+  const first = nextDailyRun(now, clock)
+  const second = nextDailyRun(now, { hour: (clock.hour + 12) % 24, minute: clock.minute })
+  return first.getTime() < second.getTime() ? [first, second] : [second, first]
 }
 
 export function formatShanghai(date: Date): string {
@@ -82,7 +88,7 @@ export function formatShanghai(date: Date): string {
 }
 
 export function taskBoundary(date: Date): string {
-  return formatShanghai(date).replace(' ', 'T') + ':00'
+  return formatShanghai(date).replace(' ', 'T') + ':00+08:00'
 }
 
 function projectRoot(): string {
@@ -125,20 +131,20 @@ export function parseScheduleArgs(argv: string[]): { run: boolean, remove: boole
 
 async function installTask(clock: DailyClock): Promise<void> {
   const root = projectRoot()
-  const start = firstDailyRun(new Date(), clock)
+  const starts = twiceDailyRuns(new Date(), clock)
   const next = await registerDailyTask({
     taskName: CRAWL_TASK_NAME,
-    description: '每天 09:00 执行增量归档，等同 just crawl-incremental',
+    description: '每隔 12 小时执行增量归档，等同 just crawl-incremental',
     root,
     entryScript: path.join(root, 'src', 'schedule-crawl.ts'),
-    boundary: taskBoundary(start),
+    boundaries: starts.map(taskBoundary),
     executionHours: 12,
   })
   console.log(`已登记计划任务 ${CRAWL_TASK_NAME}`)
-  console.log(`首次执行: ${formatShanghai(start)}（北京时间），之后每天 ${String(clock.hour).padStart(2, '0')}:${String(clock.minute).padStart(2, '0')}`)
+  console.log(`每隔 12 小时执行，前两次为 ${starts.map(formatShanghai).join('、')}（北京时间）`)
   console.log(`计划任务下次运行: ${next}`)
   console.log('执行内容与 just crawl-incremental 相同。日志追加到 data/schedule-crawl.log')
-  console.log('用户未登录时任务不会启动；错过 09:00 后，下次登录会补跑。')
+  console.log('用户未登录时任务不会启动。错过触发时刻后，下次登录会补跑。')
 }
 
 async function showTask(): Promise<void> {

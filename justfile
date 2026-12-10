@@ -37,11 +37,11 @@ list-pages *args:
 refresh-tokens *args:
     npm run refresh-tokens -- {{ args }}
 
-# 登记 Windows 计划任务：明天 09:00 起每天执行增量归档。--show 查看，--remove 删除
+# 登记 Windows 计划任务：每天北京时间 09:00 和 21:00 执行增量归档。--show 查看，--remove 删除
 schedule-crawl *args:
     npm run schedule-crawl -- {{ args }}
 
-# 登记 Windows 计划任务：下一个 09:00 起每天核对删除记录的 contentKey，并删除没有 contentKey 的记录
+# 登记 Windows 计划任务：每天北京时间 09:00 和 21:00 核对删除记录的 contentKey
 schedule-deleted-content-key *args:
     npm run schedule-deleted-content-key -- {{ args }}
 

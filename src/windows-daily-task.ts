@@ -6,7 +6,7 @@ export interface DailyTaskRegistration {
   description: string
   root: string
   entryScript: string
-  boundary: string
+  boundaries: readonly string[]
   executionHours: number
 }
 
@@ -40,13 +40,17 @@ export function registerDailyTask(task: DailyTaskRegistration): Promise<string> 
   if (!Number.isInteger(task.executionHours) || task.executionHours < 1 || task.executionHours > 72)
     throw new Error('executionHours 必须是 1 到 72 的整数')
   const argument = psString(`${task.entryScript} --run`)
+  const boundaries = task.boundaries.map(psString).join(', ')
   const command = `
 $ErrorActionPreference = 'Stop'
 $action = New-ScheduledTaskAction -Execute ${psString(process.execPath)} -Argument ${argument} -WorkingDirectory ${psString(task.root)}
-$trigger = New-ScheduledTaskTrigger -Daily -At ${psString(task.boundary)}
-$trigger.StartBoundary = ${psString(task.boundary)}
+$triggers = foreach ($boundary in @(${boundaries})) {
+  $trigger = New-ScheduledTaskTrigger -Daily -At ([DateTimeOffset]::Parse($boundary).LocalDateTime)
+  $trigger.StartBoundary = $boundary
+  $trigger
+}
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours ${task.executionHours})
-Register-ScheduledTask -TaskName ${psString(task.taskName)} -Description ${psString(task.description)} -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
+Register-ScheduledTask -TaskName ${psString(task.taskName)} -Description ${psString(task.description)} -Action $action -Trigger $triggers -Settings $settings -Force | Out-Null
 Get-ScheduledTaskInfo -TaskName ${psString(task.taskName)} | ForEach-Object { $_.NextRunTime.ToString('yyyy-MM-dd HH:mm:ss') }
 `
   return runPowerShell(command)

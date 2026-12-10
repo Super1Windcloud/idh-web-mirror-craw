@@ -5,7 +5,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { withArchiveLock } from './archive-lock.ts'
 import { pruneDeletedContentKeys } from './deleted-content-key.ts'
-import { formatShanghai, nextDailyRun, parseScheduleArgs, taskBoundary, type DailyClock } from './schedule-crawl.ts'
+import { formatShanghai, parseScheduleArgs, taskBoundary, twiceDailyRuns, type DailyClock } from './schedule-crawl.ts'
 import { registerDailyTask, removeDailyTask, showDailyTask } from './windows-daily-task.ts'
 
 export const DELETED_CONTENT_KEY_TASK = 'idh-deleted-content-key'
@@ -16,21 +16,21 @@ function projectRoot(): string {
 
 async function installTask(clock: DailyClock): Promise<void> {
   const root = projectRoot()
-  const start = nextDailyRun(new Date(), clock)
+  const starts = twiceDailyRuns(new Date(), clock)
   const next = await registerDailyTask({
     taskName: DELETED_CONTENT_KEY_TASK,
-    description: '每天 09:00 核对删除记录的 contentKey，并删除没有 contentKey 的记录',
+    description: '每隔 12 小时核对删除记录的 contentKey，并删除没有 contentKey 的记录',
     root,
     entryScript: path.join(root, 'src', 'schedule-deleted-content-key.ts'),
-    boundary: taskBoundary(start),
+    boundaries: starts.map(taskBoundary),
     executionHours: 1,
   })
   console.log(`已登记计划任务 ${DELETED_CONTENT_KEY_TASK}`)
-  console.log(`首次执行: ${formatShanghai(start)}（北京时间），之后每天 ${String(clock.hour).padStart(2, '0')}:${String(clock.minute).padStart(2, '0')}`)
+  console.log(`每隔 12 小时执行，前两次为 ${starts.map(formatShanghai).join('、')}（北京时间）`)
   console.log(`计划任务下次运行: ${next}`)
   console.log('核对 data/authenticated/deleted-posts.jsonl。没有 contentKey 的记录会从该文件删除。指纹对得上的详情和 posts.jsonl 副本会删除。列表缓存不动。')
   console.log('日志追加到 data/schedule-deleted-content-key.log')
-  console.log('用户未登录时任务不会启动；错过 09:00 后，下次登录会补跑。')
+  console.log('用户未登录时任务不会启动。错过触发时刻后，下次登录会补跑。')
 }
 
 async function runPrune(): Promise<number> {
