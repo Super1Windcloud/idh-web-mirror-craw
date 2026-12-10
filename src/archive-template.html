@@ -1069,15 +1069,36 @@
         }
         throw new Error(detail || 'delete failed')
       }
-      const drop = new Set(list.map(postKey))
-      for (let index = archivePosts.length - 1; index >= 0; index--) {
-        if (drop.has(postKey(archivePosts[index])))
-          archivePosts.splice(index, 1)
+      let payload = null
+      try {
+        payload = await response.json()
       }
-      searchable = searchable.filter(item => !drop.has(postKey(item.post)))
-      for (const post of list)
-        selected.delete(postKey(post))
-      refreshShown(false)
+      catch {
+        throw new Error('数据源没有删除，帖子仍保留。')
+      }
+      const removed = new Set((Array.isArray(payload && payload.removed) ? payload.removed : []).map(sourceKey))
+      const gone = []
+      let kept = false
+      for (const post of list) {
+        const sources = Array.isArray(post.sources) ? post.sources : []
+        if (sources.length && sources.every(source => removed.has(sourceKey(source))))
+          gone.push(post)
+        else
+          kept = true
+      }
+      if (gone.length) {
+        const drop = new Set(gone.map(postKey))
+        for (let index = archivePosts.length - 1; index >= 0; index--) {
+          if (drop.has(postKey(archivePosts[index])))
+            archivePosts.splice(index, 1)
+        }
+        searchable = searchable.filter(item => !drop.has(postKey(item.post)))
+        for (const post of gone)
+          selected.delete(postKey(post))
+        refreshShown(false)
+      }
+      if (kept)
+        throw new Error('数据源没有删除，帖子仍保留。')
     }
     catch (error) {
       failed = true

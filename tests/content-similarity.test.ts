@@ -30,6 +30,15 @@ test('clearly different content stays apart, and empty content never merges', ()
   expect(groupIndexes([left, right, '', '   ', '\n\n'])).toEqual([[0], [1], [2], [3], [4]])
 })
 
+test('near matches do not pull a farther post into the same group', () => {
+  const first = 'A'.repeat(100)
+  const second = `${'A'.repeat(90)}${'B'.repeat(10)}`
+  const third = `${'A'.repeat(80)}${'B'.repeat(20)}`
+  const groups = groupIndexes([first, second, third])
+  expect(groups.flat().sort((left, right) => left - right)).toEqual([0, 1, 2])
+  expect(groups.map(group => group.length).sort((left, right) => left - right)).toEqual([1, 2])
+})
+
 test('archive display prefers idh166.com, then newer posts', () => {
   expect(preferredSourceRank('IDH166.com')).toBe(0)
   expect(preferredSourceRank('yq141.com')).toBe(1)

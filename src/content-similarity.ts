@@ -21,7 +21,8 @@ export function contentSimilar(left: string, right: string, threshold = CONTENT_
   const maxLength = Math.max(a.length, b.length)
   if (maxLength === 0)
     return false
-  return withinEditDistance(a, b, Math.floor((1 - threshold) * maxLength))
+  // (1 - 0.9) * n 在浮点里会略小于 0.1n，直接 floor 会把恰好 10% 的差异判成不相似。
+  return withinEditDistance(a, b, Math.floor((1 - threshold) * maxLength + 1e-9))
 }
 
 /**
@@ -86,6 +87,38 @@ export function groupIndexes(contents: readonly string[], threshold = CONTENT_SI
     add(`s3:${scope}\0${(high >>> 16) & 0xffff}`, index)
   }
 
+  const clusterMembers = new Map<number, number[]>()
+  for (let index = 0; index < bodies.length; index++) {
+    const root = find(index)
+    const list = clusterMembers.get(root)
+    if (list)
+      list.push(index)
+    else
+      clusterMembers.set(root, [index])
+  }
+  // 0.9 不是等价关系。只有两组里每一篇都彼此达到阈值才合并，避免 A≈B≈C 把差得很远的 A 和 C 收成一组。
+  const absorb = (left: number, right: number): void => {
+    const leftRoot = find(left)
+    const rightRoot = find(right)
+    if (leftRoot === rightRoot)
+      return
+    const leftMembers = clusterMembers.get(leftRoot) ?? []
+    const rightMembers = clusterMembers.get(rightRoot) ?? []
+    for (const leftIndex of leftMembers) {
+      for (const rightIndex of rightMembers) {
+        if (!contentSimilar(bodies[leftIndex]!, bodies[rightIndex]!, threshold))
+          return
+      }
+    }
+    unite(left, right)
+    const root = find(left)
+    clusterMembers.set(root, [...leftMembers, ...rightMembers])
+    if (root !== leftRoot)
+      clusterMembers.delete(leftRoot)
+    if (root !== rightRoot)
+      clusterMembers.delete(rightRoot)
+  }
+
   const compared = new Set<string>()
   for (const list of buckets.values()) {
     if (list.length < 2)
@@ -100,8 +133,7 @@ export function groupIndexes(contents: readonly string[], threshold = CONTENT_SI
         compared.add(key)
         if (find(a) === find(b))
           continue
-        if (contentSimilar(bodies[a]!, bodies[b]!, threshold))
-          unite(a, b)
+        absorb(a, b)
       }
     }
   }

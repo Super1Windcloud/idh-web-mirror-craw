@@ -3,6 +3,7 @@ import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
+import { withArchiveLock } from './archive-lock.ts'
 import { pruneDeletedContentKeys } from './deleted-content-key.ts'
 import { formatShanghai, nextDailyRun, parseScheduleArgs, taskBoundary, type DailyClock } from './schedule-crawl.ts'
 import { registerDailyTask, removeDailyTask, showDailyTask } from './windows-daily-task.ts'
@@ -45,7 +46,7 @@ async function runPrune(): Promise<number> {
   write(`[${new Date().toISOString()}] 开始核对 deleted-posts.jsonl`)
   let code = 0
   try {
-    const audit = await pruneDeletedContentKeys(archiveDir)
+    const audit = await withArchiveLock(archiveDir, () => pruneDeletedContentKeys(archiveDir))
     write(`有效 ${audit.valid}，无法对照 ${audit.unverified}，对不上 ${audit.mismatched}，删除无 contentKey ${audit.removed.length}`)
     for (const post of audit.removed)
       write(`已删除 ${post.site}#${post.id}`)

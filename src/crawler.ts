@@ -205,6 +205,7 @@ async function readJsonl<T>(filePath: string): Promise<T[]> {
 }
 
 export class SiteCrawler {
+  private static readonly pageErrorLimit = 5
   readonly host: string
   readonly baseDir: string
   private readonly apiDir: string
@@ -374,66 +375,67 @@ export class SiteCrawler {
       throw new Error(`[${this.host}] post discovery incomplete: ${this.failures[0].message}`)
     }
 
-    const previous = await readJsonl<PostDetail>(path.join(this.baseDir, 'posts.jsonl'))
-    const saved = new Map(previous.map(post => [post.id, post]))
     const detailDir = path.join(this.apiDir, 'posts')
-    const detailFiles = await fs.readdir(detailDir).catch((error) => {
-      if (error.code === 'ENOENT')
-        return []
-      throw error
-    })
-    const candidates = new Set([...this.postIds, ...saved.keys()])
-    for (const file of detailFiles) {
-      const match = /^post_(\d+)\.json$/.exec(file)
-      if (match)
-        candidates.add(Number(match[1]))
+    const versions = await this.readImageVersions(detailDir)
+    const previous = await readJsonl<PostDetail>(path.join(this.baseDir, 'posts.jsonl'))
+    for (const row of previous) {
+      if (typeof row.id !== 'number' || versions.has(row.id))
+        continue
+      const saved = savedPostResult(row)
+      if (!saved)
+        continue
+      versions.set(row.id, [{ post: saved, key: contentKey(saved) }])
     }
-    const skipped = [...candidates].filter(id => this.deletedIds.has(id))
-    for (const id of skipped)
-      candidates.delete(id)
-    const skippedDeleted = skipped.length
-    const ids = [...candidates]
-    const limit = this.opts.maxPosts > 0 ? this.opts.maxPosts : ids.length
+    const unkeyed = new Set<number>()
+    const keyed = new Set<string>()
+    for (const record of this.deletedRecords) {
+      if (record.contentKey)
+        keyed.add(`${record.id}#${record.contentKey}`)
+      else
+        unkeyed.add(record.id)
+    }
+
     const posts: PostImageRecord[] = []
-    await this.mapLimit(ids.slice(0, limit), this.opts.concurrency, async (id) => {
-      const listed = this.postIds.has(id)
-      let post = listed ? saved.get(id) : undefined
-      if (!post) {
-        try {
-          const file = path.join(detailDir, `post_${id}.json`)
-          const response = await this.cachedJson<PostDetailResponse>(file, () => this.http.getJson<PostDetailResponse>('post/detail', { id }), !listed)
-          if (response.code !== 0 || response.result?.id !== id)
-            throw new Error(`code=${response.code} ${response.msg ?? ''}`)
-          post = response.result
-        }
-        catch (error) {
-          this.stats.postsFailed++
-          this.recordFailure('post', id, error)
-          return
-        }
+    const covered = new Set<number>()
+    for (const [id, list] of versions) {
+      covered.add(id)
+      if (unkeyed.has(id))
+        continue
+      for (const version of list) {
+        if (keyed.has(`${id}#${version.key}`))
+          continue
+        const record = this.toPostImage(version.post, version.key)
+        if (record)
+          posts.push(record)
       }
-      if ((post.status != null && String(post.status) !== '0') || (post.isPrivate != null && String(post.isPrivate) !== '0'))
+    }
+    const missing = [...this.postIds].filter(id => !covered.has(id) && !unkeyed.has(id))
+    const limit = this.opts.maxPosts > 0 ? Math.min(this.opts.maxPosts, missing.length) : missing.length
+    await this.mapLimit(missing.slice(0, limit), this.opts.concurrency, async (id) => {
+      let response: PostDetailResponse
+      try {
+        response = await this.http.getJson<PostDetailResponse>('post/detail', { id })
+      }
+      catch (error) {
+        this.stats.postsFailed++
+        this.recordFailure('post', id, error)
         return
-      const images = new Map<string, PostImageRecord['images'][number]>()
-      for (const value of Array.isArray(post.media) ? post.media : []) {
-        const normalized = normalizeMediaValue(value)
-        const task = normalized ? this.enqueueMedia(normalized, 'image', id) : undefined
-        if (task)
-          images.set(task.url, { url: task.url, path: path.relative(this.opts.outDir, task.filePath) })
       }
-      const title = typeof post.title === 'string' ? post.title : ''
-      const content = typeof post.content === 'string' ? post.content : ''
-      if (title || content || images.size) {
-        posts.push({
-          site: this.host,
-          id,
-          createTime: typeof post.createTime === 'string' ? post.createTime : '',
-          title,
-          content,
-          images: [...images.values()],
-          tags: postTags(post),
-        })
+      if (response.code !== 0 || response.result?.id !== id) {
+        this.stats.postsFailed++
+        this.recordFailure('post', id, new Error(`code=${response.code} ${response.msg ?? ''}`))
+        return
       }
+      const saved = response.result
+      if (!this.publicDetail(saved))
+        return
+      const key = contentKey(saved)
+      if (keyed.has(`${id}#${key}`))
+        return
+      await writeIfAbsent(path.join(detailDir, `post_${id}.json`), `${JSON.stringify(response, null, 1)}\n`)
+      const record = this.toPostImage(saved, key)
+      if (record)
+        posts.push(record)
     })
 
     if (this.opts.downloadMedia)
@@ -453,9 +455,78 @@ export class SiteCrawler {
           image.path = null
       }
     }
-    this.log(`[${this.host}] posts=${posts.length}/${ids.length} listed=${this.postIds.size} deleted=${skippedDeleted} post-errors=${this.stats.postsFailed} `
+    this.log(`[${this.host}] posts=${posts.length} listed=${this.postIds.size} deleted=${unkeyed.size} post-errors=${this.stats.postsFailed} `
       + `images=${local.size}/${this.mediaTasks.length} downloaded=${this.stats.mediaDownloaded} failures=${this.failures.length}`)
     return posts
+  }
+
+  private publicDetail(post: { status?: unknown, isPrivate?: unknown }): boolean {
+    return (post.status == null || String(post.status) === '0')
+      && (post.isPrivate == null || String(post.isPrivate) === '0')
+  }
+
+  private toPostImage(post: object, key: string): PostImageRecord | null {
+    const row = post as Record<string, unknown>
+    if (typeof row.id !== 'number' || !this.publicDetail(row))
+      return null
+    const images = new Map<string, PostImageRecord['images'][number]>()
+    for (const value of Array.isArray(row.media) ? row.media : []) {
+      const normalized = normalizeMediaValue(value)
+      const task = normalized ? this.enqueueMedia(normalized, 'image', row.id) : undefined
+      if (task)
+        images.set(task.url, { url: task.url, path: path.relative(this.opts.outDir, task.filePath) })
+    }
+    const title = typeof row.title === 'string' ? row.title : ''
+    const content = typeof row.content === 'string' ? row.content : ''
+    if (!title && !content && images.size === 0)
+      return null
+    return {
+      site: this.host,
+      id: row.id,
+      createTime: typeof row.createTime === 'string' ? row.createTime : '',
+      title,
+      content,
+      images: [...images.values()],
+      tags: postTags(row),
+      contentKey: key,
+    }
+  }
+
+  private async readImageVersions(detailDir: string): Promise<Map<number, Array<{ post: Record<string, unknown>, key: string }>>> {
+    const versions = new Map<number, Array<{ post: Record<string, unknown>, key: string }>>()
+    let names: string[] = []
+    try {
+      names = await fs.readdir(detailDir)
+    }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+        throw error
+      return versions
+    }
+    for (const name of names) {
+      const match = DETAIL_NAME.exec(name)
+      if (!match)
+        continue
+      let saved: Record<string, unknown> | null
+      try {
+        saved = savedPostResult(JSON.parse(await fs.readFile(path.join(detailDir, name), 'utf8')))
+      }
+      catch {
+        continue
+      }
+      const id = Number(match[1])
+      if (!saved || saved.id !== id)
+        continue
+      const key = contentKey(saved)
+      if (match[2] && match[2] !== key)
+        continue
+      const list = versions.get(id) ?? []
+      if (list.some(version => version.key === key))
+        continue
+      list.push({ post: saved, key })
+      versions.set(id, list)
+    }
+    return versions
   }
 
   private async loadState(): Promise<void> {
@@ -565,6 +636,7 @@ export class SiteCrawler {
     }
     for (const cate of classList?.result ?? []) {
       let empty = 0
+      let errors = 0
       for (let page = 1; page <= this.opts.maxListPages; page++) {
         try {
           const res = await this.cachedJson<ApiResponse<Paged<TopicRecord>>>(path.join(this.apiDir, `topic_list_cate_${cate.cateId}_p${page}.json`), () =>
@@ -574,6 +646,7 @@ export class SiteCrawler {
             if (typeof topic.id === 'number')
               byId.set(topic.id, topic)
           }
+          errors = 0
           if (data.length === 0) {
             if (++empty >= 2)
               break
@@ -583,8 +656,9 @@ export class SiteCrawler {
           }
         }
         catch (error) {
-          this.recordFailure('topic-list', `${cate.cateId}:${page}`, error)
-          break
+          errors = this.notePageFailure('topic-list', `${cate.cateId}:${page}`, error, errors)
+          if (errors >= SiteCrawler.pageErrorLimit)
+            break
         }
       }
     }
@@ -610,6 +684,7 @@ export class SiteCrawler {
     }
 
     let emptyStreak = 0
+    let listErrors = 0
     for (let page = 1; page <= this.opts.maxListPages; page++) {
       const file = path.join(this.apiDir, `list_lastPostNew_p${page}.json`)
       let res: LastPostNewResponse
@@ -617,9 +692,12 @@ export class SiteCrawler {
         res = await this.cachedJson(file, () => this.http.getJson<LastPostNewResponse>('post/lastPostNew', { page, keyword: '' }), false, this.opts.incremental)
       }
       catch (error) {
-        this.recordFailure('list', page, error)
-        break
+        listErrors = this.notePageFailure('list', page, error, listErrors)
+        if (listErrors >= SiteCrawler.pageErrorLimit)
+          break
+        continue
       }
+      listErrors = 0
       const data = res.result?.data ?? []
       for (const post of data) {
         add(post)
@@ -640,6 +718,7 @@ export class SiteCrawler {
 
     for (const topic of this.topics) {
       let empty = 0
+      let errors = 0
       for (let page = 1; page <= this.opts.maxListPages; page++) {
         const file = path.join(this.apiDir, `list_topic_${topic.id}_p${page}.json`)
         let res: ApiResponse<Paged<{ id: number }>>
@@ -651,9 +730,12 @@ export class SiteCrawler {
           }), false, this.opts.incremental)
         }
         catch (error) {
-          this.recordFailure('topic-posts', `${topic.id}:${page}`, error)
-          break
+          errors = this.notePageFailure('topic-posts', `${topic.id}:${page}`, error, errors)
+          if (errors >= SiteCrawler.pageErrorLimit)
+            break
+          continue
         }
+        errors = 0
         const data = res.result?.data ?? []
         for (const post of data)
           add(post)
@@ -681,6 +763,7 @@ export class SiteCrawler {
 
   private async crawlVideoList(): Promise<void> {
     for (const order of [0, 1]) {
+      let errors = 0
       for (let page = 1; page <= this.opts.maxListPages; page++) {
         const file = path.join(this.apiDir, `video_list_o${order}_p${page}.json`)
         let res: ApiResponse<Paged<Record<string, unknown>>>
@@ -688,9 +771,12 @@ export class SiteCrawler {
           res = await this.cachedJson(file, () => this.http.postJson('post/videoList', { page, order }))
         }
         catch (error) {
-          this.recordFailure('video-list', `${order}:${page}`, error)
-          break
+          errors = this.notePageFailure('video-list', `${order}:${page}`, error, errors)
+          if (errors >= SiteCrawler.pageErrorLimit)
+            break
+          continue
         }
+        errors = 0
         const data = res.result?.data ?? []
         if (data.length === 0)
           break
@@ -1018,11 +1104,13 @@ export class SiteCrawler {
       done++
       try {
         const stat = await fs.stat(task.filePath).catch(() => null)
-        if (stat && (stat.size > 0 || this.opts.incremental)) {
+        if (stat?.isFile() && stat.size > 0) {
           this.stats.mediaSkipped++
           this.stats.mediaBytes += stat.size
           return
         }
+        if (stat?.isFile())
+          await fs.rm(task.filePath, { force: true })
         const { bytes, contentType } = await this.http.downloadTo(task.url, task.filePath, imageOnly, this.opts.incremental)
         this.stats.mediaDownloaded++
         this.stats.mediaBytes += bytes
@@ -1042,6 +1130,11 @@ export class SiteCrawler {
       if (done % 100 === 0)
         this.log(`[${this.host}] media ${done}/${tasks.length} (ok=${this.stats.mediaDownloaded} skip=${this.stats.mediaSkipped} fail=${this.stats.mediaFailed})`)
     })
+  }
+
+  private notePageFailure(kind: string, id: string | number, error: unknown, streak: number): number {
+    this.recordFailure(kind, id, error)
+    return streak + 1
   }
 
   private recordFailure(kind: string, id: string | number, error: unknown): void {
@@ -1086,9 +1179,16 @@ export class SiteCrawler {
 
 export async function crawlSites(sites: string[], options: CrawlOptions): Promise<SiteReport[]> {
   const reports: SiteReport[] = []
+  const failures: string[] = []
   for (const site of sites) {
-    const crawler = new SiteCrawler(site, options)
-    reports.push(await crawler.run())
+    try {
+      reports.push(await new SiteCrawler(site, options).run())
+    }
+    catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      failures.push(`[${site}] ${message}`)
+      options.log(`[${site}] ${message}`)
+    }
   }
   await fs.mkdir(options.outDir, { recursive: true })
   const summary = `${JSON.stringify({
@@ -1100,6 +1200,8 @@ export async function crawlSites(sites: string[], options: CrawlOptions): Promis
     await writeIfAbsent(summaryPath, summary)
   else
     await fs.writeFile(summaryPath, summary)
+  if (failures.length > 0)
+    throw new Error(failures.join('\n'))
   return reports
 }
 
@@ -1122,13 +1224,19 @@ export function comparePostImages(a: PostImageRecord, b: PostImageRecord): numbe
 export async function writeMergedPostImages(posts: PostImageRecord[], options: CrawlOptions): Promise<void> {
   await fs.mkdir(options.outDir, { recursive: true })
   const output = path.join(options.outDir, 'posts-merged.jsonl')
-  const temporary = `${output}.${process.pid}.part`
+  const temporary = `${output}.${process.pid}.${Date.now()}.part`
+  await fs.writeFile(temporary, posts.map(post => `${JSON.stringify(post)}\n`).join(''))
   try {
-    await fs.writeFile(temporary, posts.map(post => `${JSON.stringify(post)}\n`).join(''))
     await fs.rename(temporary, output)
   }
-  finally {
-    await fs.rm(temporary, { force: true })
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code !== 'EPERM' && code !== 'EEXIST') {
+      await fs.rm(temporary, { force: true })
+      throw error
+    }
+    await fs.rm(output, { force: true })
+    await fs.rename(temporary, output)
   }
   options.log(`merged ${posts.length} posts -> ${output}`)
 }

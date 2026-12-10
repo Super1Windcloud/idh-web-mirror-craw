@@ -9,6 +9,14 @@ export interface TokenCheck {
   detail: string
 }
 
+export async function assertTokensUsable(entries: Array<{ site: string, envKey: string, token: string | undefined }>, fetchImpl: typeof fetch = fetch): Promise<void> {
+  for (const entry of entries) {
+    const check = await checkAuthToken(entry, fetchImpl)
+    if (check.status === 'missing' || check.status === 'rejected')
+      throw new Error(`[${entry.site}] 登录态不可用（${check.detail}）。请在交互终端运行 npm run refresh-tokens`)
+  }
+}
+
 export function formatTokenCheck(check: TokenCheck): string {
   const label = check.status === 'valid' ? '可用' : '不可用'
   return `[${check.site}] ${check.envKey} ${label}（${check.detail}）`

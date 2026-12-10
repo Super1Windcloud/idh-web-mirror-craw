@@ -1,8 +1,11 @@
 import { existsSync } from 'node:fs'
 import process from 'node:process'
 import { crawlPostArchive, publishIncrementalArchive } from './archive.ts'
-import { crawlSites, DEFAULT_OPTIONS, type CrawlOptions, mergePostImages } from './crawler.ts'
-import { configuredSiteTokens } from './login.ts'
+import { withArchiveLock } from './archive-lock.ts'
+import { assertTokensUsable } from './check-tokens.ts'
+import { crawlSites, DEFAULT_OPTIONS, type CrawlOptions, type SiteReport, mergePostImages } from './crawler.ts'
+import { archiveRootFor } from './incremental.ts'
+import { configuredSiteTokens, siteAuthEntries } from './login.ts'
 
 interface CliArgs {
   sites: string[]
@@ -171,6 +174,10 @@ async function main(): Promise<void> {
     siteAuthTokens: args.firecrawl ? undefined : configuredSiteTokens(),
     log: msg => console.log(msg),
   }
+  if (args.incremental) {
+    const requested = new Set(args.sites.map(site => site.toLowerCase()))
+    await assertTokensUsable(siteAuthEntries().filter(entry => requested.has(entry.site.toLowerCase())))
+  }
   if (args.archive) {
     await crawlPostArchive(args.sites, options)
     return
@@ -179,9 +186,9 @@ async function main(): Promise<void> {
     await mergePostImages(args.sites, options)
     return
   }
-  const reports = await crawlSites(args.sites, options)
-  if (args.incremental)
-    await publishIncrementalArchive(args.sites, options)
+  const reports = args.incremental
+    ? await crawlAndPublish(args.sites, options)
+    : await crawlSites(args.sites, options)
 
   console.log('\n=== summary ===')
   for (const report of reports) {
@@ -191,6 +198,32 @@ async function main(): Promise<void> {
       + `bytes=${(report.media.bytes / 1024 / 1024).toFixed(1)}MB`,
     )
   }
+}
+
+async function crawlAndPublish(sites: string[], options: CrawlOptions): Promise<SiteReport[]> {
+  return withArchiveLock(archiveRootFor(options.outDir), async () => {
+    let crawlError: unknown
+    let reports: SiteReport[] = []
+    try {
+      reports = await crawlSites(sites, options)
+    }
+    catch (error) {
+      crawlError = error
+    }
+    try {
+      await publishIncrementalArchive(sites, options)
+    }
+    catch (publishError) {
+      if (crawlError) {
+        options.log(publishError instanceof Error ? publishError.message : String(publishError))
+        throw crawlError
+      }
+      throw publishError
+    }
+    if (crawlError)
+      throw crawlError
+    return reports
+  })
 }
 
 main().catch((error) => {

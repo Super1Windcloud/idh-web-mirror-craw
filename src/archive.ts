@@ -3,7 +3,8 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
 import { archiveBuilderStamp } from './archive-builder-stamp.ts'
-import { comparePostImages, type CrawlOptions, type PostImageRecord, postTags, SiteCrawler, writeMergedPostImages } from './crawler.ts'
+import { withArchiveLock } from './archive-lock.ts'
+import { comparePostImages, type CrawlOptions, type PostImageRecord, postTags, SiteCrawler } from './crawler.ts'
 import { readDeletedPosts, recordDeletedPosts, type DeletedPost } from './deleted-posts.ts'
 import { archiveRootFor } from './incremental.ts'
 import { groupIndexes, orderByPreferredSite } from './content-similarity.ts'
@@ -81,7 +82,14 @@ async function buildArchivePosts(posts: ArchiveInput[], outDir: string): Promise
       if (group.length > 1) {
         let hash = hashes.get(file)
         if (!hash) {
-          hash = createHash('sha256').update(await fs.readFile(file)).digest('hex')
+          try {
+            hash = createHash('sha256').update(await fs.readFile(file)).digest('hex')
+          }
+          catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+              throw error
+            hash = `missing\0${file}`
+          }
           hashes.set(file, hash)
         }
         key = hash
@@ -195,6 +203,59 @@ async function archiveFields(outDir: string, post: PostImageRecord): Promise<{ t
   return { tags: stored.length ? stored : postTags(result), places: topicName ? [topicName] : [], video: detailHasVideo(result.video) }
 }
 
+async function readPreviousMerged(file: string): Promise<string | null> {
+  try {
+    return await fs.readFile(file, 'utf8')
+  }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+      return null
+    throw error
+  }
+}
+
+async function commitArchivePair(outDir: string, html: string, posts: readonly unknown[], previousMerged: string | null): Promise<void> {
+  const mergedPath = path.join(outDir, 'posts-merged.jsonl')
+  const htmlPath = path.join(outDir, 'index.html')
+  const mergedBody = posts.length ? `${posts.map(post => JSON.stringify(post)).join('\n')}\n` : ''
+  await writeAtomic(mergedPath, mergedBody)
+  try {
+    await writeAtomic(htmlPath, html)
+  }
+  catch (error) {
+    if (previousMerged !== null)
+      await writeAtomic(mergedPath, previousMerged).catch(() => {})
+    throw error
+  }
+}
+
+async function archivePageMatches(archiveRoot: string, mergedText: string): Promise<boolean> {
+  let html: string
+  try {
+    html = await fs.readFile(path.join(archiveRoot, 'index.html'), 'utf8')
+  }
+  catch {
+    return false
+  }
+  const marker = 'id="post-data">'
+  const open = html.indexOf(marker)
+  const close = open < 0 ? -1 : html.indexOf('</script>', open)
+  if (open < 0 || close < 0)
+    return false
+  try {
+    const embedded = JSON.parse(html.slice(open + marker.length, close)) as unknown
+    const rows: unknown[] = []
+    for (const line of mergedText.split(/\r?\n/)) {
+      if (line.trim())
+        rows.push(JSON.parse(line) as unknown)
+    }
+    return JSON.stringify(embedded) === JSON.stringify(rows)
+  }
+  catch {
+    return false
+  }
+}
+
 async function writeArchiveFiles(posts: PostImageRecord[], outDir: string, log: (message: string) => void): Promise<void> {
   archiveBuilderStamp.assertCurrent()
   const template = await fs.readFile(new URL('./archive-template.html', import.meta.url), 'utf8')
@@ -204,17 +265,9 @@ async function writeArchiveFiles(posts: PostImageRecord[], outDir: string, log: 
   const archivePosts = await buildArchivePosts(sorted, outDir)
   const data = JSON.stringify(archivePosts).replaceAll('<', '\\u003c')
   const html = template.replace(POST_DATA_SLOT, () => data)
-  const output = path.join(outDir, 'index.html')
-  const temporary = `${output}.${process.pid}.part`
-  try {
-    await fs.writeFile(temporary, html)
-    await writeMergedPostImages(archivePosts, { outDir, log } as CrawlOptions)
-    await fs.rename(temporary, output)
-  }
-  finally {
-    await fs.rm(temporary, { force: true })
-  }
-  log(`archive ${sorted.length} posts -> ${archivePosts.length} content groups -> ${output}`)
+  const mergedPath = path.join(outDir, 'posts-merged.jsonl')
+  await commitArchivePair(outDir, html, archivePosts, await readPreviousMerged(mergedPath))
+  log(`archive ${sorted.length} posts -> ${archivePosts.length} content groups -> ${path.join(outDir, 'index.html')}`)
 }
 
 export async function rebuildArchiveIndex(outDir: string): Promise<number> {
@@ -456,23 +509,73 @@ async function postRecord(archiveRoot: string, outDir: string, host: string, pos
   }
 }
 
-function mergedIdentity(post: Pick<PostImageRecord, 'site' | 'id' | 'contentKey'>): string {
+function rowSources(post: ArchiveInput): Array<{ site: string, id: number, contentKey?: string }> {
+  if (post.sources?.length) {
+    return post.sources.map(source => ({
+      site: source.site,
+      id: source.id,
+      ...(source.contentKey ? { contentKey: source.contentKey } : {}),
+    }))
+  }
+  return [post.contentKey
+    ? { site: post.site, id: post.id, contentKey: post.contentKey }
+    : { site: post.site, id: post.id }]
+}
+
+function sameSiteId(left: { site: string, id: number }, right: { site: string, id: number }): boolean {
+  return left.site.toLowerCase() === right.site.toLowerCase() && left.id === right.id
+}
+
+function rowLists(post: ArchiveInput, source: { site: string, id: number, contentKey?: string }): boolean {
+  return rowSources(post).some((identity) => {
+    if (!sameSiteId(identity, source))
+      return false
+    if (!source.contentKey)
+      return true
+    return identity.contentKey === source.contentKey
+  })
+}
+
+function mergedIdentity(post: { site: string, id: number, contentKey?: string }): string {
   const base = `${post.site.toLowerCase()}#${post.id}`
   return post.contentKey ? `${base}#${post.contentKey}` : base
 }
 
 function mergedIdentities(post: ArchiveInput): string[] {
-  const keys = new Set<string>([mergedIdentity(post)])
-  for (const source of post.sources ?? [])
+  const keys = new Set<string>()
+  const sources = rowSources(post)
+  let keyed = false
+  for (const source of sources) {
+    if (source.contentKey)
+      keyed = true
     keys.add(mergedIdentity(source))
+  }
+  if (!keyed)
+    keys.add(`${post.site.toLowerCase()}#${post.id}`)
   return [...keys]
 }
 
-function rowIsDeleted(post: PostImageRecord, records: readonly DeletedPost[]): boolean {
-  const mine = records.filter(record => record.site.toLowerCase() === post.site.toLowerCase() && record.id === post.id)
-  if (post.contentKey && mine.some(record => record.contentKey === post.contentKey))
-    return true
-  return !post.contentKey && mine.some(record => !record.contentKey)
+function identityTombstoned(identity: { site: string, id: number, contentKey?: string }, records: readonly DeletedPost[]): boolean {
+  const mine = records.filter(record => record.site.toLowerCase() === identity.site.toLowerCase() && record.id === identity.id)
+  if (!identity.contentKey)
+    return mine.some(record => !record.contentKey)
+  return mine.some(record => record.contentKey === identity.contentKey)
+}
+
+/** 一行里的每个来源都被墓碑挡住时才丢掉整行。只挡住其中一个来源时留下其余来源。 */
+function retainLiveSources(post: ArchiveInput, records: readonly DeletedPost[]): ArchiveInput | null {
+  const sources = rowSources(post)
+  if (sources.every(identity => identityTombstoned(identity, records)))
+    return null
+  if (!post.sources?.length)
+    return post
+  const live = post.sources.filter(source => !identityTombstoned(source, records))
+  if (live.length === post.sources.length)
+    return post
+  const primaryLive = live.some(source => sameSiteId(source, post))
+  if (!primaryLive)
+    return null
+  return { ...post, sources: live }
 }
 
 function versionIsDeleted(version: StoredVersion, site: string, records: readonly DeletedPost[]): boolean {
@@ -507,7 +610,15 @@ export async function publishIncrementalArchive(sites: string[], options: CrawlO
       // ignore a truncated trailing line
     }
   }
-  const kept = existing.filter(post => !rowIsDeleted(post, deleted))
+  const kept: ArchiveInput[] = []
+  let droppedOrStripped = false
+  for (const post of existing) {
+    const next = retainLiveSources(post, deleted)
+    if (next !== post)
+      droppedOrStripped = true
+    if (next)
+      kept.push(next)
+  }
   const present = new Set(kept.flatMap(mergedIdentities))
   const added: PostImageRecord[] = []
   for (const site of new Set(sites.map(value => value.toLowerCase()))) {
@@ -530,7 +641,7 @@ export async function publishIncrementalArchive(sites: string[], options: CrawlO
       added.push({ ...record, contentKey: version.contentKey })
     }
   }
-  if (added.length === 0 && kept.length === existing.length) {
+  if (added.length === 0 && !droppedOrStripped && await archivePageMatches(archiveRoot, mergedText)) {
     options.log(`archive unchanged -> ${path.join(archiveRoot, 'index.html')}`)
     return
   }
@@ -596,15 +707,22 @@ function parseSources(sources: ArchiveSource[]): Map<string, ArchiveSource> {
   return unique
 }
 
-async function sourceRemoves(root: string, post: PostImageRecord, requested: Map<string, ArchiveSource>): Promise<boolean> {
+async function sourceRemoves(root: string, post: ArchiveInput, requested: Map<string, ArchiveSource>): Promise<boolean> {
   for (const source of requested.values()) {
-    if (post.site !== source.site || post.id !== source.id)
-      continue
-    if (!source.contentKey)
-      return true
-    const key = post.contentKey ?? await sourceContentKey(root, post)
-    if (key === source.contentKey)
-      return true
+    for (const identity of rowSources(post)) {
+      if (!sameSiteId(identity, source))
+        continue
+      if (!source.contentKey)
+        return true
+      if (identity.contentKey) {
+        if (identity.contentKey === source.contentKey)
+          return true
+        continue
+      }
+      const key = await sourceContentKey(root, { ...post, site: identity.site, id: identity.id })
+      if (key === source.contentKey)
+        return true
+    }
   }
   return false
 }
@@ -672,6 +790,10 @@ async function pruneManifest(outDir: string, site: string, removedIds: Set<numbe
 
 export async function deleteArchivePosts(outDir: string, sources: ArchiveSource[]): Promise<ArchiveSource[]> {
   archiveBuilderStamp.assertCurrent()
+  return withArchiveLock(path.resolve(outDir), () => deleteArchivePostsUnlocked(outDir, sources), 20_000)
+}
+
+async function deleteArchivePostsUnlocked(outDir: string, sources: ArchiveSource[]): Promise<ArchiveSource[]> {
   const requested = parseSources(sources)
   if (requested.size === 0)
     return []
@@ -722,8 +844,11 @@ export async function deleteArchivePosts(outDir: string, sources: ArchiveSource[
 
   const present: ArchiveSource[] = []
   for (const source of requested.values()) {
-    const inMerged = removedPosts.some(post => post.site === source.site && post.id === source.id && (!source.contentKey || !post.contentKey || post.contentKey === source.contentKey))
-    if (inMerged || (detailFiles.get(sourceKey(source)) ?? []).length > 0)
+    if (keptPosts.some(post => rowLists(post, source)))
+      continue
+    const files = detailFiles.get(sourceKey(source)) ?? []
+    const removed = removedPosts.some(post => rowLists(post, source))
+    if (removed || files.length > 0)
       present.push(source)
   }
   if (present.length === 0)

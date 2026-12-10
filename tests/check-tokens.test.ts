@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { checkAuthToken, formatTokenCheck } from '../src/check-tokens.ts'
+import { assertTokensUsable, checkAuthToken, formatTokenCheck } from '../src/check-tokens.ts'
 
 const entry = { site: 'idh166.com', envKey: 'IDH166_AUTH_TOKEN', token: 'secret-token-value' }
 
@@ -60,4 +60,12 @@ test('request failures stay unreachable and do not echo the token', async () => 
   expect(check.status).toBe('unreachable')
   expect(check.detail).toContain('[redacted]')
   expect(formatTokenCheck(check)).not.toContain(entry.token)
+})
+
+test('assertTokensUsable blocks a missing or rejected token and allows an unreachable site', async () => {
+  await expect(assertTokensUsable([{ ...entry, token: undefined }])).rejects.toThrow('npm run refresh-tokens')
+  await expect(assertTokensUsable([entry], (async () => jsonResponse({ code: 401 })) as typeof fetch)).rejects.toThrow('npm run refresh-tokens')
+  await assertTokensUsable([entry], (async () => {
+    throw new Error('offline')
+  }) as typeof fetch)
 })

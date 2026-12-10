@@ -162,3 +162,87 @@ test('publishIncrementalArchive stores one grouped row in both files', async () 
     await fs.rm(root, { recursive: true, force: true })
   }
 })
+
+test('publishIncrementalArchive rewrites index.html when it no longer matches the merged posts', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'incremental-heal-'))
+  const archive = path.join(root, 'authenticated')
+  const post = { id: 3, title: 'fresh', content: 'fresh body', createTime: '2026-12-04 09:00:00', media: [] as string[], status: 0, isPrivate: 0 }
+  const key = contentKey(post)
+  try {
+    await fs.mkdir(path.join(archive, 'idh166.com', 'api', 'posts'), { recursive: true })
+    await fs.writeFile(path.join(archive, 'idh166.com', 'api', 'posts', 'post_3.json'), JSON.stringify({ result: post }))
+    await fs.writeFile(path.join(archive, 'posts-merged.jsonl'), `${JSON.stringify({
+      site: 'idh166.com',
+      id: 3,
+      createTime: post.createTime,
+      title: post.title,
+      content: post.content,
+      images: [],
+      sources: [{ site: 'idh166.com', id: 3, contentKey: key }],
+    })}\n`)
+    await fs.writeFile(path.join(archive, 'index.html'), 'stale page')
+    await publishIncrementalArchive(['idh166.com'], { outDir: root, log: () => {} } as CrawlOptions)
+    const html = await fs.readFile(path.join(archive, 'index.html'), 'utf8')
+    expect(html).toContain('id="post-data"')
+    expect(html).toContain('fresh body')
+    expect(embeddedPosts(html)).toEqual((await fs.readFile(path.join(archive, 'posts-merged.jsonl'), 'utf8')).trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)))
+  }
+  finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('publishIncrementalArchive still writes a group when one image file is missing', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'incremental-missing-image-'))
+  const archive = path.join(root, 'authenticated')
+  const shared = '同一篇正文'.repeat(40)
+  const base = {
+    phone: '13000000000',
+    name: '甲',
+    age: 27,
+    household: '350',
+    service: '同项',
+    title: 'title',
+    status: 0,
+    isPrivate: 0,
+    postTop: 0,
+    topicInfo: { topicName: '测试' },
+    media: [] as string[],
+  }
+  const left = { ...base, id: 11, content: shared, createTime: '2026-12-01 00:00:00' }
+  const right = { ...base, id: 12, content: shared, createTime: '2026-12-07 00:00:00' }
+  try {
+    await fs.mkdir(path.join(archive, 'idh166.com', 'api', 'posts'), { recursive: true })
+    await fs.mkdir(path.join(archive, 'yq141.com', 'api', 'posts'), { recursive: true })
+    await fs.writeFile(path.join(archive, 'idh166.com', 'api', 'posts', 'post_11.json'), JSON.stringify({ result: left }))
+    await fs.writeFile(path.join(archive, 'yq141.com', 'api', 'posts', 'post_12.json'), JSON.stringify({ result: right }))
+    await fs.writeFile(path.join(archive, 'posts-merged.jsonl'), [
+      JSON.stringify({
+        site: 'idh166.com',
+        id: 11,
+        createTime: left.createTime,
+        title: 'title',
+        content: shared,
+        images: [{ url: 'https://idh166.com/gone.jpg', path: 'idh166.com/media/gone.jpg' }],
+        sources: [{ site: 'idh166.com', id: 11, contentKey: contentKey(left) }],
+      }),
+      JSON.stringify({
+        site: 'yq141.com',
+        id: 12,
+        createTime: right.createTime,
+        title: 'title',
+        content: shared,
+        images: [],
+        sources: [{ site: 'yq141.com', id: 12, contentKey: contentKey(right) }],
+      }),
+    ].join('\n') + '\n')
+    await fs.writeFile(path.join(archive, 'index.html'), 'stale page')
+    await publishIncrementalArchive(['idh166.com', 'yq141.com'], { outDir: root, log: () => {} } as CrawlOptions)
+    const html = await fs.readFile(path.join(archive, 'index.html'), 'utf8')
+    expect(html).toContain('idh166.com/media/gone.jpg')
+    expect(embeddedPosts(html)).toHaveLength(1)
+  }
+  finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})

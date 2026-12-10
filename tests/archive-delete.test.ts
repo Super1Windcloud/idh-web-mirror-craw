@@ -3,7 +3,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { expect, test } from 'vitest'
 import { archiveBuilderStamp, ArchiveBuilderStaleError } from '../src/archive-builder-stamp.ts'
-import { deleteArchivePosts } from '../src/archive.ts'
+import { deleteArchivePosts, publishIncrementalArchive } from '../src/archive.ts'
+import type { CrawlOptions } from '../src/crawler.ts'
 import { readDeletedPostKeys, recordDeletedPosts } from '../src/deleted-posts.ts'
 import { contentKey } from '../src/post-list-change.ts'
 
@@ -160,6 +161,46 @@ test('deleteArchivePosts removes one content version and keeps the other', async
     const deleted = await fs.readFile(path.join(root, 'deleted-posts.jsonl'), 'utf8')
     expect(deleted).toContain(`"contentKey":"${nextKey}"`)
     expect(deleted).not.toContain(`"contentKey":"${oldKey}"`)
+  }
+  finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('deleteArchivePosts removes a version card whose contentKey is only on sources', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-delete-source-key-'))
+  const oldPost = { id: 7, content: 'old body', media: [] as string[], status: 0, isPrivate: 0 }
+  const nextPost = { id: 7, content: 'new body', media: [] as string[], status: 0, isPrivate: 0 }
+  const oldKey = contentKey(oldPost)
+  const nextKey = contentKey(nextPost)
+  const detailDir = path.join(root, 'idh166.com', 'api', 'posts')
+  try {
+    await fs.mkdir(detailDir, { recursive: true })
+    await fs.writeFile(path.join(detailDir, 'post_7.json'), JSON.stringify({ result: oldPost }))
+    await fs.writeFile(path.join(detailDir, `post_7_${nextKey}.json`), JSON.stringify({ result: nextPost }))
+    const row = {
+      site: 'idh166.com',
+      id: 7,
+      createTime: '2026-12-08 10:00:00',
+      title: 'new',
+      content: 'new body',
+      images: [],
+      sources: [{ site: 'idh166.com', id: 7, contentKey: nextKey }],
+    }
+    await fs.writeFile(path.join(root, 'posts-merged.jsonl'), `${JSON.stringify(row)}\n`)
+    await fs.writeFile(path.join(root, 'index.html'), '<html></html>')
+    const removed = await deleteArchivePosts(root, [{ site: 'idh166.com', id: 7, contentKey: nextKey }])
+    expect(removed).toEqual([{ site: 'idh166.com', id: 7, contentKey: nextKey }])
+    expect(await fs.readFile(path.join(root, 'posts-merged.jsonl'), 'utf8')).not.toContain('new body')
+    expect(await fs.readFile(path.join(detailDir, 'post_7.json'), 'utf8')).toContain('old body')
+    await expect(fs.access(path.join(detailDir, `post_7_${nextKey}.json`))).rejects.toThrow()
+    const deleted = await fs.readFile(path.join(root, 'deleted-posts.jsonl'), 'utf8')
+    expect(deleted).toContain(`"contentKey":"${nextKey}"`)
+    expect(deleted).not.toContain(`"contentKey":"${oldKey}"`)
+    await publishIncrementalArchive(['idh166.com'], { outDir: root, log: () => {} } as CrawlOptions)
+    const restored = await fs.readFile(path.join(root, 'posts-merged.jsonl'), 'utf8')
+    expect(restored).toContain('old body')
+    expect(restored).not.toContain('new body')
   }
   finally {
     await fs.rm(root, { recursive: true, force: true })
