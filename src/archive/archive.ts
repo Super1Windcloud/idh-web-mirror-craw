@@ -564,22 +564,6 @@ function identityTombstoned(identity: { site: string, id: number, contentKey?: s
   return mine.some(record => record.contentKey === identity.contentKey)
 }
 
-/** 一行里的每个来源都被墓碑挡住时才丢掉整行。只挡住其中一个来源时留下其余来源。 */
-function retainLiveSources(post: ArchiveInput, records: readonly DeletedPost[]): ArchiveInput | null {
-  const sources = rowSources(post)
-  if (sources.every(identity => identityTombstoned(identity, records)))
-    return null
-  if (!post.sources?.length)
-    return post
-  const live = post.sources.filter(source => !identityTombstoned(source, records))
-  if (live.length === post.sources.length)
-    return post
-  const primaryLive = live.some(source => sameSiteId(source, post))
-  if (!primaryLive)
-    return null
-  return { ...post, sources: live }
-}
-
 function versionIsDeleted(version: StoredVersion, site: string, records: readonly DeletedPost[]): boolean {
   const mine = records.filter(record => record.site.toLowerCase() === site && record.id === version.post.id)
   if (mine.some(record => record.contentKey === version.contentKey))
@@ -629,13 +613,24 @@ export async function publishIncrementalArchive(sites: string[], options: CrawlO
     }
   }
   const kept: ArchiveInput[] = []
+  const survivingSources = new Map<string, Set<string>>()
   let archiveChanged = false
   for (const post of existing) {
-    const next = retainLiveSources(post, deleted)
-    if (next !== post)
-      archiveChanged = true
-    if (next)
-      kept.push(next)
+    const sources = rowSources(post)
+    const live = sources.filter(source => !identityTombstoned(source, deleted))
+    if (live.length === sources.length) {
+      kept.push(post)
+      continue
+    }
+    archiveChanged = true
+    // A merged row contains contributions from every source. Rebuild affected
+    // rows from surviving versions so deleted fields and images cannot leak back.
+    for (const source of live) {
+      const site = source.site.toLowerCase()
+      const keys = survivingSources.get(site) ?? new Set<string>()
+      keys.add(mergedIdentity(source))
+      survivingSources.set(site, keys)
+    }
   }
   const missingImages = new Map<string, ArchiveInput>()
   for (const post of kept) {
@@ -646,12 +641,21 @@ export async function publishIncrementalArchive(sites: string[], options: CrawlO
   }
   const present = new Set(kept.flatMap(mergedIdentities))
   const added: PostImageRecord[] = []
-  for (const site of selected) {
+  const selectedSites = new Set(selected)
+  for (const site of new Set([...selected, ...survivingSources.keys()])) {
+    const survivors = survivingSources.get(site) ?? new Set<string>()
+    for (const key of survivors) {
+      if (present.has(key)) survivors.delete(key)
+    }
     for (const version of await loadSiteVersions(options.outDir, archiveRoot, site)) {
-      if (typeof version.post.id !== 'number' || versionIsDeleted(version, site, deleted))
+      if (typeof version.post.id !== 'number')
         continue
       const versionKey = `${site}#${version.post.id}#${version.contentKey}`
       const legacyKey = `${site}#${version.post.id}`
+      const exactSurvivor = survivors.delete(versionKey)
+      const legacySurvivor = version.original && survivors.delete(legacyKey)
+      if ((!selectedSites.has(site) && !exactSurvivor && !legacySurvivor) || versionIsDeleted(version, site, deleted))
+        continue
       if (present.has(versionKey) || (version.original && present.has(legacyKey))) {
         const existing = missingImages.get(versionKey) ?? (version.original ? missingImages.get(legacyKey) : undefined)
         if (existing) {
@@ -677,6 +681,8 @@ export async function publishIncrementalArchive(sites: string[], options: CrawlO
       present.add(versionKey)
       added.push({ ...record, contentKey: version.contentKey })
     }
+    if (survivors.size)
+      throw new Error(`缺少分组中未删除版本的源数据，已保留原索引：${[...survivors].join(', ')}`)
   }
   if (crawlIncomplete && added.length === 0 && kept.length === 0 && !archiveChanged)
     return 'incomplete'

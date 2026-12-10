@@ -192,6 +192,59 @@ test('publishIncrementalArchive rewrites index.html when it no longer matches th
   }
 })
 
+test.each(['idh166.com', 'yq141.com'])('publishing only %s removes its deleted source and preserves the other source and image', async (deletedSite) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'incremental-deleted-source-'))
+  const mergedPath = path.join(root, 'posts-merged.jsonl')
+  const sites = ['idh166.com', 'yq141.com']
+  const shared = 'A shared cross-site post with equivalent source data'
+  const records = sites.map((site, i) => {
+    const file = `image-${i}.jpg`
+    const post = { id: i + 1, title: 'shared title', content: shared, media: [`/${file}`] }
+    return { site, id: post.id, post, file, contentKey: contentKey(post) }
+  })
+  try {
+    for (const { site, id, post, file } of records) {
+      const detailDir = path.join(root, site, 'api', 'posts')
+      const mediaDir = path.join(root, site, 'media')
+      await fs.mkdir(detailDir, { recursive: true })
+      await fs.mkdir(mediaDir, { recursive: true })
+      await fs.writeFile(path.join(detailDir, `post_${id}.json`), JSON.stringify({ result: post }))
+      await fs.writeFile(path.join(mediaDir, file), file)
+    }
+    const options = { outDir: root, log: () => {} } as CrawlOptions
+    await publishIncrementalArchive(sites, options)
+    const before = JSON.parse((await fs.readFile(mergedPath, 'utf8')).trim())
+    expect(before.sources).toHaveLength(2)
+    expect(before.images).toHaveLength(2)
+    const removed = records.find(record => record.site === deletedSite)!
+    const survivor = records.find(record => record.site !== deletedSite)!
+    await fs.writeFile(path.join(root, 'deleted-posts.jsonl'), JSON.stringify({
+      site: removed.site, id: removed.id, contentKey: removed.contentKey, deletedAt: new Date().toISOString(),
+    }) + '\n')
+
+    const survivorFile = path.join(root, survivor.site, 'api', 'posts', `post_${survivor.id}.json`)
+    const saved = await fs.readFile(survivorFile)
+    const htmlPath = path.join(root, 'index.html')
+    const originalHTML = await fs.readFile(htmlPath, 'utf8')
+    await fs.unlink(survivorFile)
+    await expect(publishIncrementalArchive([deletedSite], options)).rejects.toThrow('缺少分组中未删除版本的源数据')
+    expect(JSON.parse((await fs.readFile(mergedPath, 'utf8')).trim())).toEqual(before)
+    expect(await fs.readFile(htmlPath, 'utf8')).toBe(originalHTML)
+    await fs.writeFile(survivorFile, saved)
+
+    await publishIncrementalArchive([deletedSite], options)
+    const after = JSON.parse((await fs.readFile(mergedPath, 'utf8')).trim())
+    expect(after.sources).toEqual([{ site: survivor.site, id: survivor.id, contentKey: survivor.contentKey }])
+    expect(after.site).toBe(survivor.site)
+    expect(after.images.map((image: { path: string }) => image.path)).toEqual([`${survivor.site}/media/${survivor.file}`])
+    expect(embeddedPosts(await fs.readFile(htmlPath, 'utf8'))).toEqual([after])
+    expect(await publishIncrementalArchive([deletedSite], options)).toBe('unchanged')
+  }
+  finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
 test('publishIncrementalArchive still writes a group when one image file is missing', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'incremental-missing-image-'))
   const archive = path.join(root, 'authenticated')
