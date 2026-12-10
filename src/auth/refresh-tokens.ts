@@ -110,6 +110,9 @@ async function main(): Promise<void> {
       console.log(`[refresh] 重新登录 ${due.join(', ')}`)
       await refreshDue(due)
     }
+    else {
+      console.log('[refresh] 无需登录')
+    }
     if (options.once || stopping)
       break
     await sleep(options.intervalMs, () => stopping)

@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
-import { firstDailyRun, formatShanghai, nextDailyRun, taskBoundary, twiceDailyRuns } from '../src/schedule/schedule-crawl.ts'
+import { tokenNeedsRefresh } from '../src/auth/refresh-tokens.ts'
+import { envForCrawl, firstDailyRun, formatShanghai, mergeMissingPath, nextDailyRun, pathListFromProfile, SCHEDULE_TOKEN_LEAD_MINUTES, scheduledRefreshArgs, taskBoundary, twiceDailyRuns } from '../src/schedule/schedule-crawl.ts'
 
 test('first daily crawl is 09:00 Shanghai on the next calendar day', () => {
   const start = firstDailyRun(new Date('2026-12-10T00:09:24+08:00'), { hour: 9, minute: 0 })
@@ -43,7 +44,7 @@ test('scheduled crawl refreshes a token that expires before the next run', () =>
   expect(tokenNeedsRefresh(payload(13 * 60 * 60_000), 'valid', now, lead)).toBe(false)
   expect(tokenNeedsRefresh(payload(60 * 60_000), 'rejected', now, lead)).toBe(true)
   const args = scheduledRefreshArgs('A:/repo')
-  expect(args[0]?.replaceAll('\\', '/')).toBe('A:/repo/src/refresh-tokens.ts')
+  expect(args[0]?.replaceAll('\\', '/')).toBe('A:/repo/src/auth/refresh-tokens.ts')
   expect(args.slice(1)).toEqual(['--once', '--lead-minutes', '720'])
 })
 

@@ -1,12 +1,14 @@
-import { spawn } from 'node:child_process'
-import { createWriteStream } from 'node:fs'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { createWriteStream, type WriteStream } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
+import { siteAuthEntries } from '../auth/login.ts'
 import { registerDailyTask, removeDailyTask, showDailyTask } from './windows-daily-task.ts'
 
 export const CRAWL_TASK_NAME = 'idh-crawl-incremental'
+export const SCHEDULE_TOKEN_LEAD_MINUTES = 12 * 60
 const TIME_ZONE = 'Asia/Shanghai'
 
 export interface DailyClock {
@@ -95,6 +97,28 @@ function projectRoot(): string {
   return fileURLToPath(new URL('../..', import.meta.url))
 }
 
+export function scheduledRefreshArgs(root: string): string[] {
+  return [path.join(root, 'src', 'auth', 'refresh-tokens.ts'), '--once', '--lead-minutes', String(SCHEDULE_TOKEN_LEAD_MINUTES)]
+}
+
+/** 计划任务继承到的环境可能带旧 token。删掉后，子进程从刚写回的 .env 重新加载。 */
+export function envForCrawl(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const copy: NodeJS.ProcessEnv = { ...env }
+  for (const entry of siteAuthEntries())
+    delete copy[entry.envKey]
+  return copy
+}
+
+export function pathListFromProfile(output: string): string {
+  return output.split(/\r?\n/).map(line => line.trim()).filter(line => line && line !== '---').join(path.delimiter)
+}
+
+export function mergeMissingPath(current: string | undefined, extra: string): string {
+  const parts = (value: string | undefined) => (value ?? '').split(path.delimiter).map(part => part.trim()).filter(Boolean)
+  const seen = new Set(parts(current).map(part => part.toLowerCase()))
+  return [...parts(extra).filter(part => !seen.has(part.toLowerCase())), ...parts(current)].join(path.delimiter)
+}
+
 export function parseScheduleArgs(argv: string[]): { run: boolean, remove: boolean, show: boolean, help: boolean, clock: DailyClock } {
   let run = false
   let remove = false
@@ -143,7 +167,8 @@ async function installTask(clock: DailyClock): Promise<void> {
   console.log(`已登记计划任务 ${CRAWL_TASK_NAME}`)
   console.log(`每隔 12 小时执行，前两次为 ${starts.map(formatShanghai).join('、')}（北京时间）`)
   console.log(`计划任务下次运行: ${next}`)
-  console.log('执行内容与 just crawl-incremental 相同。日志追加到 data/schedule-crawl.log')
+  console.log('每次运行先检查 token。缺失、被拒绝或 12 小时内到期时，按 just login 重新登录并写回 .env，再执行增量归档。')
+  console.log('日志追加到 data/schedule-crawl.log')
   console.log('用户未登录时任务不会启动。错过触发时刻后，下次登录会补跑。')
 }
 
@@ -156,37 +181,122 @@ async function removeTask(): Promise<void> {
   console.log(`已删除计划任务 ${CRAWL_TASK_NAME}`)
 }
 
-async function runCrawl(): Promise<number> {
-  const root = projectRoot()
-  const logPath = path.join(root, 'data', 'schedule-crawl.log')
-  await mkdir(path.dirname(logPath), { recursive: true })
-  const log = createWriteStream(logPath, { flags: 'a' })
-  const stamp = new Date().toISOString()
-  log.write(`\n[${stamp}] 开始 just crawl-incremental\n`)
-  const child = spawn(process.execPath, [path.join(root, 'src', 'cli.ts'), '--incremental', '--out', 'data'], {
-    cwd: root,
-    windowsHide: true,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  const write = (chunk: Buffer) => {
-    process.stdout.write(chunk)
-    log.write(chunk)
-  }
-  child.stdout.on('data', write)
-  child.stderr.on('data', (chunk: Buffer) => {
+function writeChunk(log: WriteStream, chunk: Buffer, error = false): void {
+  if (error)
     process.stderr.write(chunk)
-    log.write(chunk)
-  })
-  const code = await new Promise<number>((resolve, reject) => {
+  else
+    process.stdout.write(chunk)
+  log.write(chunk)
+}
+
+function pipeChild(child: ChildProcess, log: WriteStream): Promise<number> {
+  child.stdout?.on('data', (chunk: Buffer) => writeChunk(log, chunk))
+  child.stderr?.on('data', (chunk: Buffer) => writeChunk(log, chunk, true))
+  return new Promise((resolve, reject) => {
     child.on('error', reject)
     child.on('close', status => resolve(status ?? 1))
   })
-  log.write(`[${new Date().toISOString()}] 结束 exit=${code}\n`)
-  await new Promise((resolve, reject) => {
-    log.end(() => resolve(undefined))
-    log.on('error', reject)
+}
+
+function commandOnPath(name: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const child = spawn('where.exe', [name], { windowsHide: true, stdio: 'ignore' })
+    child.on('error', () => resolve(false))
+    child.on('close', code => resolve(code === 0))
   })
-  return code
+}
+
+function profilePath(): Promise<string> {
+  const script = `
+$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$user = [Environment]::GetEnvironmentVariable('Path','User')
+$machine = [Environment]::GetEnvironmentVariable('Path','Machine')
+[Console]::Out.WriteLine($user)
+[Console]::Out.WriteLine('---')
+[Console]::Out.WriteLine($machine)
+`
+  const encoded = Buffer.from(script, 'utf16le').toString('base64')
+  return new Promise((resolve, reject) => {
+    const child = spawn('pwsh', ['-NoLogo', '-NoProfile', '-EncodedCommand', encoded], { windowsHide: true })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8')
+    })
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8')
+    })
+    child.on('error', reject)
+    child.on('close', (code) => {
+      if (code !== 0)
+        reject(new Error((stderr || stdout).trim() || `pwsh 退出码 ${code}`))
+      else
+        resolve(stdout)
+    })
+  })
+}
+
+async function ensureGrokOnPath(log: (line: string) => void): Promise<void> {
+  if (process.env.GROK_BIN?.trim() || await commandOnPath('grok'))
+    return
+  const output = await profilePath().catch(() => '')
+  const merged = mergeMissingPath(process.env.PATH, pathListFromProfile(output))
+  if (!merged || merged === (process.env.PATH ?? ''))
+    return
+  process.env.PATH = merged
+  if (await commandOnPath('grok'))
+    log('已从用户环境补上 grok 所在 PATH')
+  else
+    log('当前 PATH 找不到 grok。token 需要重新登录时请设置 GROK_BIN')
+}
+
+async function runCrawl(): Promise<number> {
+  const root = projectRoot()
+  process.chdir(root)
+  const logPath = path.join(root, 'data', 'schedule-crawl.log')
+  await mkdir(path.dirname(logPath), { recursive: true })
+  const log = createWriteStream(logPath, { flags: 'a' })
+  const writeLine = (line: string) => {
+    const text = `${line}\n`
+    process.stdout.write(text)
+    log.write(text)
+  }
+  let code = 1
+  try {
+    await ensureGrokOnPath(writeLine)
+    writeLine(`[${new Date().toISOString()}] 检查 token，必要时执行 just login`)
+    const refresh = spawn(process.execPath, scheduledRefreshArgs(root), {
+      cwd: root,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    const refreshCode = await pipeChild(refresh, log)
+    if (refreshCode !== 0) {
+      code = refreshCode
+      return code
+    }
+    writeLine(`[${new Date().toISOString()}] 开始 just crawl-incremental`)
+    const crawl = spawn(process.execPath, [path.join(root, 'src', 'cli.ts'), '--incremental', '--out', 'data'], {
+      cwd: root,
+      env: envForCrawl(),
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    code = await pipeChild(crawl, log)
+    return code
+  }
+  catch (error) {
+    writeLine(error instanceof Error ? error.message : '增量归档失败')
+    code = 1
+    return code
+  }
+  finally {
+    log.write(`[${new Date().toISOString()}] 结束 exit=${code}\n`)
+    await new Promise((resolve, reject) => {
+      log.end(() => resolve(undefined))
+      log.on('error', reject)
+    })
+  }
 }
 
 export async function main(): Promise<void> {
