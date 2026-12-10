@@ -304,7 +304,6 @@
 
   const archivePosts = JSON.parse(document.querySelector('#post-data').textContent)
   const pack = number => number.toLocaleString('zh-CN')
-  const batchSize = 24
   const search = document.querySelector('#search')
   const filterKind = document.querySelector('#filter-kind')
   const filterValue = document.querySelector('#filter-value')
@@ -1046,16 +1045,14 @@
       return
     filling = true
     try {
-      while (rendered < shown.length && more.getBoundingClientRect().top < feed.getBoundingClientRect().bottom + 800) {
-        const next = shown.slice(rendered, rendered + batchSize)
-        if (!next.length)
-          break
-        const fragment = document.createDocumentFragment()
-        for (const post of next)
-          fragment.append(postCard(post))
-        gallery.append(fragment)
-        rendered += next.length
-      }
+      if (rendered >= shown.length)
+        return
+      const next = shown.slice(rendered)
+      const fragment = document.createDocumentFragment()
+      for (const post of next)
+        fragment.append(postCard(post))
+      gallery.append(fragment)
+      rendered = shown.length
     }
     finally {
       filling = false
