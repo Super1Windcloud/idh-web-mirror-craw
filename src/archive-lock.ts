@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 
 export const ARCHIVE_LOCK_FILE = '.archive.lock'
 const STALE_MS = 12 * 60 * 60 * 1000
@@ -44,6 +45,31 @@ export async function withArchiveLock<T>(root: string, body: () => Promise<T>, t
   await fs.mkdir(directory, { recursive: true })
   const file = path.join(directory, ARCHIVE_LOCK_FILE)
   const started = Date.now()
+  // SQLite 的写锁由操作系统在进程退出时释放，数据库文件必须保留。
+  const guard = new DatabaseSync(file + '.sqlite')
+  try {
+    for (;;) {
+      try {
+        guard.exec('BEGIN IMMEDIATE')
+        break
+      }
+      catch (error) {
+        if ((error as { errcode?: number }).errcode !== 5)
+          throw error
+        if (Date.now() - started >= timeoutMs)
+          throw new Error('归档正在写入，请稍后再试')
+        await new Promise(resolve => setTimeout(resolve, 200))
+      }
+    }
+    return await withOwnerFile(file, started, timeoutMs, body)
+  }
+  finally {
+    guard.close()
+  }
+}
+
+// 在数据库写锁内处理旧版 PID 文件，仍可识别升级前启动的任务。
+async function withOwnerFile<T>(file: string, started: number, timeoutMs: number, body: () => Promise<T>): Promise<T> {
   for (;;) {
     try {
       const handle = await fs.open(file, 'wx')

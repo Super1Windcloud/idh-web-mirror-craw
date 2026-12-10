@@ -23,7 +23,8 @@ async function installTask(clock: DailyClock): Promise<void> {
     root,
     entryScript: path.join(root, 'src', 'schedule-deleted-content-key.ts'),
     boundaries: starts.map(taskBoundary),
-    executionHours: 1,
+    executionHours: 13,
+    multipleInstances: 'Queue',
   })
   console.log(`已登记计划任务 ${DELETED_CONTENT_KEY_TASK}`)
   console.log(`每隔 12 小时执行，前两次为 ${starts.map(formatShanghai).join('、')}（北京时间）`)

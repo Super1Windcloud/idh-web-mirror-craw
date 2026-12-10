@@ -1,0 +1,144 @@
+import fs from 'node:fs/promises'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, expect, test, vi } from 'vitest'
+import { crawlPostArchive, deleteArchivePosts, publishIncrementalArchive } from '../src/archive.ts'
+import { ARCHIVE_LOCK_FILE, withArchiveLock } from '../src/archive-lock.ts'
+import { crawlSites, DEFAULT_OPTIONS } from '../src/crawler.ts'
+import { NativeCrawler } from '../src/native-crawler.ts'
+import { contentKey } from '../src/post-list-change.ts'
+
+const host = 'fixture.example'
+const post = { id: 7, title: 'fixture', content: 'current', media: ['/picture.jpg'] }
+const directories: string[] = []
+async function fixture() {
+  const outDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mirror-runtime-'))
+  directories.push(outDir)
+  return { ...DEFAULT_OPTIONS, outDir, incremental: true, minIntervalMs: 0, retries: 0, maxListPages: 4, log: () => {} }
+}
+afterEach(async () => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+  for (const dir of directories.splice(0))
+    await fs.rm(dir, { recursive: true, force: true })
+})
+
+function mockSite(list = (page: number) => Response.json({ code: 0, result: { data: page === 1 ? [post] : [] } })) {
+  const fetch = vi.fn(async (input: string | URL) => {
+    const url = new URL(input)
+    switch (url.pathname) {
+      case '/api/app/post/lastPostNew': return list(Number(url.searchParams.get('page')))
+      case '/api/app/post/detail': return Response.json({ code: 0, result: post })
+      case '/api/app/post/hotPost': return Response.json({ hotPost: [] })
+      case '/api/app/comment/list': return Response.json({ code: 0, result: { data: [] } })
+      case '/picture.jpg': return new Response('image', { headers: { 'content-type': 'image/jpeg' } })
+      default: return Response.json({ code: 0, result: [] })
+    }
+  })
+  vi.stubGlobal('fetch', fetch)
+  return fetch
+}
+
+test('archive refresh waits for the owner and replaces a cached empty list with fresh data', async () => {
+  const options = await fixture()
+  const fetch = mockSite()
+  const api = path.join(options.outDir, host, 'api')
+  await fs.mkdir(api, { recursive: true })
+  for (const page of [1, 2])
+    await fs.writeFile(path.join(api, `list_lastPostNew_p${page}.json`), JSON.stringify({ code: 0, result: { data: [] } }))
+  let build: Promise<void> | undefined
+  await withArchiveLock(options.outDir, async () => {
+    build = crawlPostArchive([host], { ...options, incremental: false, refresh: true })
+    await new Promise(resolve => setTimeout(resolve, 100))
+    expect(fetch).not.toHaveBeenCalled()
+  })
+  await build
+  expect(await fs.readFile(path.join(options.outDir, 'index.html'), 'utf8')).toContain(post.content)
+  const merged = JSON.parse(await fs.readFile(path.join(options.outDir, 'posts-merged.jsonl'), 'utf8'))
+  expect(merged.id).toBe(post.id)
+})
+
+test('simultaneous stale lock recovery keeps writers mutually exclusive', async () => {
+  const { outDir } = await fixture()
+  await fs.writeFile(path.join(outDir, ARCHIVE_LOCK_FILE), JSON.stringify({ pid: 2147483646 }))
+  let writers = 0
+  let peak = 0
+  const take = () => withArchiveLock(outDir, async () => {
+    peak = Math.max(peak, ++writers)
+    await new Promise(resolve => setTimeout(resolve, 60))
+    writers--
+  })
+  await Promise.all([take(), take(), take()])
+  expect(peak).toBe(1)
+})
+
+test('main list business failures are reported and later pages are scanned', async () => {
+  const options = await fixture()
+  const pages: number[] = []
+  mockSite(page => {
+    pages.push(page)
+    return Response.json(page <= 2 ? { code: 503 } : { code: 0, result: { data: page === 3 ? [post] : [] } })
+  })
+  await expect(crawlSites([host], options)).rejects.toThrow('主列表抓取不完整')
+  expect(pages).toContain(3)
+  expect(await fs.readFile(path.join(options.outDir, host, 'posts.jsonl'), 'utf8')).toContain(post.content)
+})
+
+test('a reused ID survives an old keyed deletion after the original detail was pruned', async () => {
+  const options = await fixture()
+  mockSite()
+  await fs.writeFile(path.join(options.outDir, 'deleted-posts.jsonl'), JSON.stringify({ site: host, id: post.id, contentKey: contentKey({ ...post, content: 'previous' }) }))
+  await crawlSites([host], options)
+  await publishIncrementalArchive([host], options)
+  expect(JSON.parse(await fs.readFile(path.join(options.outDir, 'posts-merged.jsonl'), 'utf8')).content).toBe(post.content)
+})
+
+test('retry restores a missing archive image and a failed tombstone write preserves both indexes', async () => {
+  const options = await fixture()
+  mockSite()
+  await crawlSites([host], { ...options, downloadMedia: false })
+  const mergedFile = path.join(options.outDir, 'posts-merged.jsonl')
+  const htmlFile = path.join(options.outDir, 'index.html')
+  await publishIncrementalArchive([host], options)
+  expect(JSON.parse(await fs.readFile(mergedFile, 'utf8')).images[0].path).toBeNull()
+  await crawlSites([host], options)
+  await publishIncrementalArchive([host], options)
+  const merged = await fs.readFile(mergedFile, 'utf8')
+  const html = await fs.readFile(htmlFile, 'utf8')
+  expect(JSON.parse(merged).images[0].path).toBe(host + '/media/picture.jpg')
+  expect(html).toContain(host + '/media/picture.jpg')
+  const rename = fs.rename
+  vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+    if (String(to).endsWith('deleted-posts.jsonl'))
+      throw new Error('fixture disk full')
+    return rename(from, to)
+  })
+  await expect(deleteArchivePosts(options.outDir, [{ site: host, id: post.id, contentKey: contentKey(post) }])).rejects.toThrow('fixture disk full')
+  expect(await fs.readFile(mergedFile, 'utf8')).toBe(merged)
+  expect(await fs.readFile(htmlFile, 'utf8')).toBe(html)
+})
+
+test('body stalls abort JSON requests and remove incomplete media', async () => {
+  const options = await fixture()
+  const server = http.createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'image/jpeg' })
+    response.write('incomplete')
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const address = server.address()
+    if (!address || typeof address === 'string')
+      throw new Error('missing fixture address')
+    const origin = 'http://127.0.0.1:' + address.port
+    const client = new NativeCrawler(origin, { ...options, timeoutMs: 150 })
+    await expect(client.getJson('slow')).rejects.toThrow()
+    const file = path.join(options.outDir, 'picture.jpg')
+    await expect(client.downloadTo(origin, file)).rejects.toThrow()
+    expect(await fs.readdir(options.outDir)).toEqual([])
+  }
+  finally {
+    server.closeAllConnections()
+    await new Promise<void>(resolve => server.close(() => resolve()))
+  }
+})

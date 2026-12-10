@@ -211,7 +211,7 @@ async function crawlAndPublish(sites: string[], options: CrawlOptions): Promise<
       crawlError = error
     }
     try {
-      await publishIncrementalArchive(sites, options)
+      await publishIncrementalArchive(sites, options, { crawlIncomplete: Boolean(crawlError) })
     }
     catch (publishError) {
       if (crawlError) {

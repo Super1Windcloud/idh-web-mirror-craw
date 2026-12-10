@@ -56,6 +56,14 @@ export const DEFAULT_OPTIONS: Omit<CrawlOptions, 'outDir' | 'log'> = {
   incremental: false,
 }
 
+export function mediaRelativePath(url: URL, host: string): string {
+  const pathname = url.pathname.replace(/^\/+/, '')
+  const relative = url.origin === `https://${host}`
+    ? pathname
+    : path.join('external', sanitizeSegment(url.host), pathname)
+  return relative.split('/').map(sanitizeSegment).join('/')
+}
+
 function sanitizeSegment(segment: string): string {
   if (segment === '.' || segment === '..')
     return '_'
@@ -578,15 +586,17 @@ export class SiteCrawler {
     }
   }
 
-  private async cachedJson<T>(filePath: string, loader: () => Promise<T>, refresh = this.opts.refresh, discover = false): Promise<T> {
+  private async cachedJson<T>(filePath: string, loader: () => Promise<T>, refresh = this.opts.refresh, discover = false, valid?: (data: T) => boolean): Promise<T> {
     if (refresh && this.opts.incremental)
       throw new Error('incremental crawl cannot refresh existing files')
     if (!(discover && this.opts.incremental) && !refresh) {
       const cached = await this.readCache<T>(filePath)
-      if (cached !== undefined)
+      if (cached !== undefined && (!valid || valid(cached)))
         return cached
     }
     const data = await loader()
+    if (valid && !valid(data))
+      throw new Error(`Invalid API response for ${path.basename(filePath)}`)
     const body = `${JSON.stringify(data, null, 1)}\n`
     if (this.opts.incremental) {
       if (!discover)
@@ -614,7 +624,7 @@ export class SiteCrawler {
         continue
       try {
         const discover = this.opts.incremental && (file === 'topic_classList.json' || file === 'topic_hot.json')
-        const data = await this.cachedJson(path.join(this.apiDir, file), load, false, discover)
+        const data = await this.cachedJson(path.join(this.apiDir, file), load, this.opts.refresh, discover)
         if (file === 'topic_hot.json')
           this.topicHotCache = data as ApiResponse<TopicRecord[]>
         if (file === 'topic_classList.json')
@@ -640,7 +650,7 @@ export class SiteCrawler {
       for (let page = 1; page <= this.opts.maxListPages; page++) {
         try {
           const res = await this.cachedJson<ApiResponse<Paged<TopicRecord>>>(path.join(this.apiDir, `topic_list_cate_${cate.cateId}_p${page}.json`), () =>
-            this.http.getJson('topic/list', { page, classId: cate.cateId }), false, this.opts.incremental)
+            this.http.getJson('topic/list', { page, classId: cate.cateId }), this.opts.refresh, this.opts.incremental)
           const data = res.result?.data ?? []
           for (const topic of data) {
             if (typeof topic.id === 'number')
@@ -687,18 +697,20 @@ export class SiteCrawler {
     let listErrors = 0
     for (let page = 1; page <= this.opts.maxListPages; page++) {
       const file = path.join(this.apiDir, `list_lastPostNew_p${page}.json`)
-      let res: LastPostNewResponse
+      let data: LastPostNewItem[]
       try {
-        res = await this.cachedJson(file, () => this.http.getJson<LastPostNewResponse>('post/lastPostNew', { page, keyword: '' }), false, this.opts.incremental)
+        const res = await this.cachedJson(file, () => this.http.getJson<LastPostNewResponse>('post/lastPostNew', { page, keyword: '' }),
+          this.opts.refresh, this.opts.incremental, page => String(page?.code) === '0' && Array.isArray(page.result?.data))
+        data = res.result!.data
       }
       catch (error) {
+        emptyStreak = 0
         listErrors = this.notePageFailure('list', page, error, listErrors)
         if (listErrors >= SiteCrawler.pageErrorLimit)
           break
         continue
       }
       listErrors = 0
-      const data = res.result?.data ?? []
       for (const post of data) {
         add(post)
         if (typeof post.id === 'number')
@@ -727,7 +739,7 @@ export class SiteCrawler {
             topicId: topic.id,
             page,
             size: 16,
-          }), false, this.opts.incremental)
+          }), this.opts.refresh, this.opts.incremental)
         }
         catch (error) {
           errors = this.notePageFailure('topic-posts', `${topic.id}:${page}`, error, errors)
@@ -752,7 +764,7 @@ export class SiteCrawler {
 
     try {
       const hot = await this.cachedJson<{ hotPost?: Array<{ id: number }> }>(path.join(this.apiDir, 'post_hotPost.json'), () =>
-        this.http.getJson('post/hotPost', { page: 1 }), false, this.opts.incremental)
+        this.http.getJson('post/hotPost', { page: 1 }), this.opts.refresh, this.opts.incremental)
       for (const post of hot.hotPost ?? [])
         add(post)
     }
@@ -843,6 +855,18 @@ export class SiteCrawler {
       const marked = match[2]
       if (marked && marked !== contentKey(saved))
         continue
+      if (this.opts.downloadMedia && this.publicDetail(saved) && Array.isArray(saved.media)) {
+        const deleted = this.deletionRecords(id).some(record => record.contentKey
+          ? record.contentKey === (marked ?? contentKey(saved))
+          : !marked)
+        if (!deleted) {
+          for (const value of saved.media) {
+            const url = normalizeMediaValue(value)
+            if (url)
+              this.enqueueMedia(url, 'image', id)
+          }
+        }
+      }
       const list = versions.get(id) ?? []
       list.push(saved)
       versions.set(id, list)
@@ -885,10 +909,10 @@ export class SiteCrawler {
     if (!live && records.length > 0)
       return 'deleted'
     if (!this.localPostIds.has(id))
-      return 'fetch'
+      return records.length ? 'new-version' : 'fetch'
     const baseline = this.savedSnapshots(id)
     if (!live || baseline.length === 0)
-      return 'unchanged'
+      return live && records.length ? 'new-version' : 'unchanged'
     if (baseline.some(version => changedListFields(live, version).length === 0))
       return 'unchanged'
     return 'new-version'
@@ -911,9 +935,12 @@ export class SiteCrawler {
     try {
       if (asNewVersion) {
         res = await this.http.getJson<PostDetailResponse>('post/detail', { id })
-        if (res.code !== 0 || !res.result)
+        if (res.code !== 0 || res.result?.id !== id)
           throw new Error(`code=${res.code} ${res.msg ?? ''}`)
-        const file = path.join(dir, `post_${id}_${contentKey(res.result)}.json`)
+        const key = contentKey(res.result)
+        if (this.deletionRecords(id).some(record => record.contentKey === key))
+          return
+        const file = path.join(dir, `post_${id}_${key}.json`)
         await writeIfAbsent(file, `${JSON.stringify(res, null, 1)}\n`)
       }
       else {
@@ -1082,14 +1109,7 @@ export class SiteCrawler {
       return existing
     this.stats.mediaDiscovered++
 
-    let relative: string
-    if (url.origin === `https://${this.host}`) {
-      relative = url.pathname.replace(/^\/+/, '')
-    }
-    else {
-      relative = path.join('external', sanitizeSegment(url.host), url.pathname.replace(/^\/+/, ''))
-    }
-    const filePath = path.join(this.mediaDir, relative.split('/').map(sanitizeSegment).join('/'))
+    const filePath = path.join(this.mediaDir, mediaRelativePath(url, this.host))
     const task = { url: key, filePath, kind, sourceId }
     this.mediaSeen.set(key, task)
     this.mediaTasks.push(task)
@@ -1182,7 +1202,11 @@ export async function crawlSites(sites: string[], options: CrawlOptions): Promis
   const failures: string[] = []
   for (const site of sites) {
     try {
-      reports.push(await new SiteCrawler(site, options).run())
+      const report = await new SiteCrawler(site, options).run()
+      reports.push(report)
+      const listError = report.failures.find(failure => failure.kind === 'list')
+      if (listError)
+        throw new Error(`主列表抓取不完整（第 ${listError.id} 页）：${listError.message}`)
     }
     catch (error) {
       const message = error instanceof Error ? error.message : String(error)

@@ -4,7 +4,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { archiveBuilderStamp } from './archive-builder-stamp.ts'
 import { withArchiveLock } from './archive-lock.ts'
-import { comparePostImages, type CrawlOptions, type PostImageRecord, postTags, SiteCrawler } from './crawler.ts'
+import { comparePostImages, type CrawlOptions, type PostImageRecord, mediaRelativePath, postTags, SiteCrawler } from './crawler.ts'
 import { readDeletedPosts, recordDeletedPosts, type DeletedPost } from './deleted-posts.ts'
 import { archiveRootFor } from './incremental.ts'
 import { groupIndexes, orderByPreferredSite } from './content-similarity.ts'
@@ -294,12 +294,14 @@ export async function rebuildArchiveIndex(outDir: string): Promise<number> {
 export async function crawlPostArchive(sites: string[], options: CrawlOptions): Promise<void> {
   if (options.incremental)
     throw new Error('incremental crawl cannot rewrite the archive')
-  const posts: PostImageRecord[] = []
-  for (const site of new Set(sites)) {
-    for (const post of await crawlSite(site, options))
-      posts.push(post)
-  }
-  await writeArchiveFiles(posts, options.outDir, options.log)
+  await withArchiveLock(options.outDir, async () => {
+    const posts: PostImageRecord[] = []
+    for (const site of new Set(sites)) {
+      for (const post of await crawlSite(site, options))
+        posts.push(post)
+    }
+    await writeArchiveFiles(posts, options.outDir, options.log)
+  })
 }
 
 interface StoredPost {
@@ -337,12 +339,7 @@ function mediaLocation(archiveRoot: string, host: string, raw: string): { url: s
   }
   if (!/^https?:$/.test(url.protocol))
     return null
-  const parts = url.pathname.replace(/^\/+/, '').split('/').filter(Boolean).map((segment) => {
-    if (segment === '.' || segment === '..')
-      return '_'
-    return segment.replace(/[^a-zA-Z0-9._-]/g, '_')
-  })
-  const absolute = path.join(archiveRoot, host, 'media', ...parts)
+  const absolute = path.join(archiveRoot, host, 'media', mediaRelativePath(url, host))
   return {
     url: url.toString(),
     absolute,
@@ -585,7 +582,7 @@ function versionIsDeleted(version: StoredVersion, site: string, records: readonl
   return version.original && mine.some(record => !record.contentKey)
 }
 
-export async function publishIncrementalArchive(sites: string[], options: CrawlOptions): Promise<void> {
+export async function publishIncrementalArchive(sites: string[], options: CrawlOptions, { crawlIncomplete = false } = {}): Promise<void> {
   const archiveRoot = archiveRootFor(options.outDir)
   const deleted = await readDeletedPosts(options.outDir)
   const mergedPath = path.join(archiveRoot, 'posts-merged.jsonl')
@@ -611,13 +608,20 @@ export async function publishIncrementalArchive(sites: string[], options: CrawlO
     }
   }
   const kept: ArchiveInput[] = []
-  let droppedOrStripped = false
+  let archiveChanged = false
   for (const post of existing) {
     const next = retainLiveSources(post, deleted)
     if (next !== post)
-      droppedOrStripped = true
+      archiveChanged = true
     if (next)
       kept.push(next)
+  }
+  const missingImages = new Map<string, ArchiveInput>()
+  for (const post of kept) {
+    if (post.images.some(image => !image.path)) {
+      for (const identity of mergedIdentities(post))
+        missingImages.set(identity, post)
+    }
   }
   const present = new Set(kept.flatMap(mergedIdentities))
   const added: PostImageRecord[] = []
@@ -627,8 +631,20 @@ export async function publishIncrementalArchive(sites: string[], options: CrawlO
         continue
       const versionKey = `${site}#${version.post.id}#${version.contentKey}`
       const legacyKey = `${site}#${version.post.id}`
-      if (present.has(versionKey) || (version.original && present.has(legacyKey)))
+      if (present.has(versionKey) || (version.original && present.has(legacyKey))) {
+        const existing = missingImages.get(versionKey) ?? (version.original ? missingImages.get(legacyKey) : undefined)
+        if (existing) {
+          const recovered = await postRecord(archiveRoot, options.outDir, site, version.post)
+          for (const image of recovered?.images ?? []) {
+            const missing = existing.images.find(entry => !entry.path && entry.url === image.url)
+            if (missing && image.path) {
+              missing.path = image.path
+              archiveChanged = true
+            }
+          }
+        }
         continue
+      }
       const record = await postRecord(archiveRoot, options.outDir, site, version.post)
       if (!record)
         continue
@@ -641,7 +657,9 @@ export async function publishIncrementalArchive(sites: string[], options: CrawlO
       added.push({ ...record, contentKey: version.contentKey })
     }
   }
-  if (added.length === 0 && !droppedOrStripped && await archivePageMatches(archiveRoot, mergedText)) {
+  if (crawlIncomplete && added.length === 0 && kept.length === 0 && !archiveChanged)
+    return
+  if (added.length === 0 && !archiveChanged && await archivePageMatches(archiveRoot, mergedText)) {
     options.log(`archive unchanged -> ${path.join(archiveRoot, 'index.html')}`)
     return
   }
@@ -860,17 +878,6 @@ async function deleteArchivePostsUnlocked(outDir: string, sources: ArchiveSource
     throw new Error('Archive template is missing the post data slot')
   const archivePosts = await buildArchivePosts(keptPosts, root)
   const html = template.replace(POST_DATA_SLOT, () => JSON.stringify(archivePosts).replaceAll('<', '\\u003c'))
-  const previousMerged = mergedText
-  const htmlPath = path.join(root, 'index.html')
-  const mergedBody = archivePosts.length ? `${archivePosts.map(post => JSON.stringify(post)).join('\n')}\n` : ''
-  try {
-    await writeAtomic(mergedPath, mergedBody)
-    await writeAtomic(htmlPath, html)
-  }
-  catch (error) {
-    await writeAtomic(mergedPath, previousMerged).catch(() => {})
-    throw error
-  }
   const tombstones: Array<{ site: string; id: number; contentKey?: string }> = []
   for (const source of present) {
     const files = detailFiles.get(sourceKey(source)) ?? []
@@ -886,6 +893,7 @@ async function deleteArchivePostsUnlocked(outDir: string, sources: ArchiveSource
     }
   }
   await recordDeletedPosts(root, tombstones)
+  await commitArchivePair(root, html, archivePosts, mergedText)
 
   const removedBySite = new Map<string, Set<number>>()
   for (const source of present) {

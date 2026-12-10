@@ -7,6 +7,7 @@ export interface DailyTaskRegistration {
   root: string
   entryScript: string
   boundaries: readonly string[]
+  multipleInstances?: 'Queue' | 'IgnoreNew'
   executionHours: number
 }
 
@@ -49,7 +50,7 @@ $triggers = foreach ($boundary in @(${boundaries})) {
   $trigger.StartBoundary = $boundary
   $trigger
 }
-$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours ${task.executionHours})
+$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances ${psString(task.multipleInstances ?? 'IgnoreNew')} -ExecutionTimeLimit (New-TimeSpan -Hours ${task.executionHours})
 Register-ScheduledTask -TaskName ${psString(task.taskName)} -Description ${psString(task.description)} -Action $action -Trigger $triggers -Settings $settings -Force | Out-Null
 Get-ScheduledTaskInfo -TaskName ${psString(task.taskName)} | ForEach-Object { $_.NextRunTime.ToString('yyyy-MM-dd HH:mm:ss') }
 `

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
@@ -75,14 +76,11 @@ export class NativeCrawler {
         await sleep(800 * 2 ** (attempt - 1) + Math.floor(Math.random() * 250))
 
       await this.sem.acquire()
-      let timer: ReturnType<typeof setTimeout> | undefined
       try {
         await this.waitTurn()
-        const controller = new AbortController()
-        timer = setTimeout(() => controller.abort(), this.opts.timeoutMs)
         const res = await fetch(url, {
           ...init,
-          signal: controller.signal,
+          signal: AbortSignal.timeout(this.opts.timeoutMs),
           headers: {
             'User-Agent': USER_AGENT,
             'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
@@ -102,7 +100,6 @@ export class NativeCrawler {
         lastError = error
       }
       finally {
-        clearTimeout(timer)
         this.sem.release()
       }
     }
@@ -184,17 +181,23 @@ export class NativeCrawler {
       throw new Error(`Unexpected content-type ${contentType}`)
     }
     await fs.mkdir(path.dirname(filePath), { recursive: true })
-    const tmpPath = `${filePath}.part`
+    const tmpPath = `${filePath}.${randomUUID()}.part`
     const handle = await fs.open(tmpPath, 'w')
     let bytes = 0
     try {
-      for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-        await handle.write(chunk)
-        bytes += chunk.byteLength
+      try {
+        for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+          await handle.writeFile(chunk)
+          bytes += chunk.byteLength
+        }
+      }
+      finally {
+        await handle.close()
       }
     }
-    finally {
-      await handle.close()
+    catch (error) {
+      await fs.rm(tmpPath, { force: true })
+      throw error
     }
     if (bytes === 0) {
       await fs.rm(tmpPath, { force: true })
