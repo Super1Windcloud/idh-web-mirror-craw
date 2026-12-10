@@ -79,8 +79,18 @@
   .card-bar .danger { min-height: 34px; padding: 4px 10px; }
   article[data-selected="true"] { box-shadow: inset 0 0 0 2px var(--accent); }
   .status { flex: none; color: var(--muted); margin: 12px 0; font-size: .92rem; }
-  .feed { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding-bottom: 32px; }
-  .posts { display: grid; align-items: start; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 15px; }
+  .feed { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; overflow-anchor: none; padding-bottom: 32px; }
+  .posts { position: relative; }
+  #post-window {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    display: grid;
+    align-items: start;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 15px;
+  }
   article { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; min-width: 0; }
   button.shot {
     display: block;
@@ -228,11 +238,11 @@
   .empty { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--muted); padding: 16px; }
   #more { height: 1px; }
   @media (max-width: 860px) {
-    .posts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #post-window { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   @media (max-width: 560px) {
     .container { padding-inline: 16px; }
-    .filters, .posts, .filter-fields { grid-template-columns: minmax(0, 1fr); }
+    .filters, #post-window, .filter-fields { grid-template-columns: minmax(0, 1fr); }
     .filters { gap: 9px; }
   }
 </style>
@@ -335,8 +345,24 @@
   let deleting = false
   let searchable = []
   let shown = []
-  let rendered = 0
-  let filling = false
+  let renderedStart = 0
+  let renderedEnd = 0
+  const cardGap = 15
+  const estimatedRowHeight = 960
+  const overscanRows = 2
+  const wideColumns = window.matchMedia('(max-width: 860px)')
+  const narrowColumns = window.matchMedia('(max-width: 560px)')
+  let columns = 3
+  let rowHeight = []
+  let rowOffset = []
+  let offsetsValid = false
+  let renderedKey = ''
+  let applyingAnchor = false
+  const collapsed = new Set()
+  const spacer = document.createElement('div')
+  const cardWindow = document.createElement('div')
+  cardWindow.id = 'post-window'
+  gallery.append(spacer, cardWindow)
   const selected = new Set()
 
   function sourceKey(source) {
@@ -689,19 +715,18 @@
   }
 
   function followViewerPost(key) {
-    let article = null
-    for (const item of gallery.querySelectorAll('article')) {
-      if (item.dataset.key === key) {
-        article = item
-        break
-      }
+    const index = shown.findIndex(post => postKey(post) === key)
+    if (index < 0)
+      return
+    ensureOffsets()
+    const row = Math.floor(index / columns)
+    const top = rowOffset[row] || 0
+    if (Math.abs(feed.scrollTop - top) >= 1) {
+      applyingAnchor = true
+      feed.scrollTop = top
+      applyingAnchor = false
     }
-    if (!article)
-      return
-    const delta = article.getBoundingClientRect().top - feed.getBoundingClientRect().top
-    if (Math.abs(delta) < 2)
-      return
-    feed.scrollTop += delta
+    renderWindow()
   }
 
   function openViewer(post, index) {
@@ -767,21 +792,15 @@
     return button
   }
 
-  function renderedPosts() {
-    return shown.slice(0, rendered)
-  }
-
   function selectedInView() {
     return shown.filter(post => selected.has(postKey(post)))
   }
 
   function updateBulk() {
     const count = selectedInView().length
-    const visible = renderedPosts()
-    const visibleCount = visible.filter(post => selected.has(postKey(post))).length
-    pageAll.checked = visible.length > 0 && visibleCount === visible.length
-    pageAll.indeterminate = visibleCount > 0 && visibleCount < visible.length
-    pageAll.disabled = visible.length === 0
+    pageAll.checked = shown.length > 0 && count === shown.length
+    pageAll.indeterminate = count > 0 && count < shown.length
+    pageAll.disabled = shown.length === 0
     deleteSelected.disabled = count === 0
     deleteSelected.textContent = count ? '删除所选（' + pack(count) + '）' : '删除所选'
     clearSelected.disabled = count === 0
@@ -789,12 +808,11 @@
   }
 
   function updateStatus() {
-    const loaded = shown.length === 0 || rendered >= shown.length ? '已全部显示' : '已显示 ' + pack(rendered) + ' 篇'
     status.textContent = '筛选 ' + pack(shown.length) + ' 篇'
       + (shown.length === searchable.length ? '' : '，共 ' + pack(searchable.length) + ' 篇')
-      + '，' + loaded
+      + (shown.length ? '，已全部显示' : '')
     empty.hidden = shown.length !== 0
-    more.hidden = rendered >= shown.length
+    more.hidden = true
     updateBulk()
   }
 
@@ -880,20 +898,35 @@
     if (post.content) body.append(element('p', post.content, 'body-copy'))
     if (post.content || images.length > 1) {
       const label = !post.content ? '展开图片' : images.length > 1 ? '展开正文和图片' : '展开正文'
-      const toggle = element('button', '收起', 'expand')
+      const expanded = !collapsed.has(key)
+      const toggle = element('button', expanded ? '收起' : label, 'expand')
       const photos = element('div', '', 'gallery')
-      article.dataset.expanded = 'true'
+      article.dataset.expanded = String(expanded)
       toggle.type = 'button'
-      toggle.setAttribute('aria-expanded', 'true')
-      for (const [index, image] of images.slice(1).entries())
-        photos.append(imageButton(post, images, index + 1, ''))
-      photos.hidden = images.length < 2
+      toggle.setAttribute('aria-expanded', String(expanded))
+      const mountPhotos = () => {
+        if (photos.childElementCount || images.length < 2)
+          return
+        for (const [index, image] of images.slice(1).entries())
+          photos.append(imageButton(post, images, index + 1, ''))
+      }
+      if (expanded)
+        mountPhotos()
+      photos.hidden = !expanded || images.length < 2
       toggle.addEventListener('click', () => {
-        const expanded = article.dataset.expanded !== 'true'
-        article.dataset.expanded = String(expanded)
-        toggle.setAttribute('aria-expanded', String(expanded))
-        toggle.textContent = expanded ? '收起' : label
-        photos.hidden = !expanded || images.length < 2
+        const next = article.dataset.expanded !== 'true'
+        article.dataset.expanded = String(next)
+        toggle.setAttribute('aria-expanded', String(next))
+        toggle.textContent = next ? '收起' : label
+        if (next) {
+          collapsed.delete(key)
+          mountPhotos()
+        }
+        else {
+          collapsed.add(key)
+        }
+        photos.hidden = !next || images.length < 2
+        requestAnimationFrame(() => renderWindow())
       })
       body.append(toggle, photos)
     }
@@ -1057,51 +1090,160 @@
       await askDialog({ title: '没有删除', text: failureText || '数据源没有删除，帖子仍保留。请先运行 npm run archive:serve，再用它打开的页面删除。', confirmLabel: '知道了' })
   }
 
-  function fill() {
-    if (filling)
+  function columnCount() {
+    if (narrowColumns.matches)
+      return 1
+    if (wideColumns.matches)
+      return 2
+    return 3
+  }
+
+  function rowCount() {
+    return Math.ceil(shown.length / columns)
+  }
+
+  function ensureOffsets() {
+    const next = columnCount()
+    if (next !== columns) {
+      columns = next
+      rowHeight = []
+      offsetsValid = false
+      renderedKey = ''
+    }
+    if (offsetsValid)
       return
-    filling = true
-    try {
-      if (rendered >= shown.length)
-        return
-      const next = shown.slice(rendered)
-      const fragment = document.createDocumentFragment()
-      for (const post of next)
-        fragment.append(postCard(post))
-      gallery.append(fragment)
-      rendered = shown.length
+    const rows = rowCount()
+    rowOffset = new Array(rows + 1)
+    rowOffset[0] = 0
+    for (let row = 0; row < rows; row++)
+      rowOffset[row + 1] = rowOffset[row] + (rowHeight[row] || estimatedRowHeight) + (row + 1 < rows ? cardGap : 0)
+    offsetsValid = true
+  }
+
+  function rowAt(scrollTop) {
+    ensureOffsets()
+    const last = rowCount() - 1
+    if (last <= 0)
+      return 0
+    let low = 0
+    let high = last
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2)
+      if (rowOffset[mid + 1] <= scrollTop)
+        low = mid + 1
+      else
+        high = mid
     }
-    finally {
-      filling = false
+    return low
+  }
+
+  function visibleRange() {
+    ensureOffsets()
+    const lastRow = Math.max(0, rowCount() - 1)
+    const startRow = Math.max(0, rowAt(feed.scrollTop) - overscanRows)
+    const endRow = Math.min(lastRow, rowAt(feed.scrollTop + feed.clientHeight) + overscanRows)
+    return {
+      startRow,
+      start: startRow * columns,
+      end: Math.min(shown.length, (endRow + 1) * columns),
+    }
+  }
+
+  function mountRange(range) {
+    const key = columns + ':' + range.start + ':' + range.end
+    if (key === renderedKey)
+      return
+    const fragment = document.createDocumentFragment()
+    for (let index = range.start; index < range.end; index++)
+      fragment.append(postCard(shown[index]))
+    for (const image of cardWindow.querySelectorAll('img'))
+      image.removeAttribute('src')
+    cardWindow.replaceChildren(fragment)
+    renderedKey = key
+    renderedStart = range.start
+    renderedEnd = range.end
+  }
+
+  function measureRows() {
+    const cards = cardWindow.children
+    if (!cards.length)
+      return 0
+    ensureOffsets()
+    const anchor = feed.scrollTop
+    const anchorRow = rowAt(anchor)
+    const anchorOffset = rowOffset[anchorRow] || 0
+    let changed = false
+    for (let index = 0; index < cards.length;) {
+      const row = Math.floor((renderedStart + index) / columns)
+      const count = Math.min(columns, cards.length - index)
+      let height = 0
+      for (let column = 0; column < count; column++)
+        height = Math.max(height, cards[index + column].offsetHeight)
+      if (height && rowHeight[row] !== height) {
+        rowHeight[row] = height
+        changed = true
+      }
+      index += count
+    }
+    if (!changed)
+      return 0
+    offsetsValid = false
+    ensureOffsets()
+    const startRow = Math.floor(renderedStart / columns)
+    cardWindow.style.transform = 'translateY(' + (rowOffset[startRow] || 0) + 'px)'
+    spacer.style.height = (rowOffset[rowCount()] || 0) + 'px'
+    return (rowOffset[anchorRow] || 0) - anchorOffset
+  }
+
+  function renderWindow() {
+    if (!shown.length) {
+      renderedStart = 0
+      renderedEnd = 0
+      renderedKey = ''
+      spacer.style.height = '0'
+      cardWindow.style.transform = ''
+      for (const image of cardWindow.querySelectorAll('img'))
+        image.removeAttribute('src')
+      cardWindow.replaceChildren()
       updateStatus()
+      return
     }
+    let range = visibleRange()
+    for (let guard = 0; guard < 6; guard++) {
+      mountRange(range)
+      cardWindow.style.transform = 'translateY(' + (rowOffset[range.startRow] || 0) + 'px)'
+      spacer.style.height = (rowOffset[rowCount()] || 0) + 'px'
+      const drift = measureRows()
+      if (drift) {
+        applyingAnchor = true
+        feed.scrollTop += drift
+        applyingAnchor = false
+      }
+      const settled = visibleRange()
+      if (!drift && settled.start === range.start && settled.end === range.end)
+        break
+      range = settled
+    }
+    const finalRange = visibleRange()
+    mountRange(finalRange)
+    cardWindow.style.transform = 'translateY(' + (rowOffset[finalRange.startRow] || 0) + 'px)'
+    spacer.style.height = (rowOffset[rowCount()] || 0) + 'px'
+    updateStatus()
   }
 
   function refreshShown(resetSelection) {
     const needle = search.value.trim().toLocaleLowerCase()
     renderFilterValues()
     shown = searchable.filter(({post, text}) => matchesFilter(post) && (!needle || text.includes(needle))).map(({post}) => post)
+    rowHeight = []
+    offsetsValid = false
+    renderedKey = ''
     if (resetSelection) {
       selected.clear()
-      rendered = 0
-      gallery.replaceChildren()
-      more.hidden = false
+      collapsed.clear()
       feed.scrollTop = 0
-      fill()
-      return
     }
-    const keep = new Set(shown.map(postKey))
-    for (const article of [...gallery.querySelectorAll('article')]) {
-      if (!keep.has(article.dataset.key))
-        article.remove()
-    }
-    const present = new Set([...gallery.querySelectorAll('article')].map(article => article.dataset.key))
-    let prefix = 0
-    while (prefix < shown.length && present.has(postKey(shown[prefix])))
-      prefix++
-    rendered = prefix
-    more.hidden = false
-    fill()
+    renderWindow()
   }
 
   function filter() {
@@ -1115,7 +1257,7 @@
   })
   filterValue.addEventListener('change', filter)
   pageAll.addEventListener('change', () => {
-    for (const post of renderedPosts()) {
+    for (const post of shown) {
       if (pageAll.checked) selected.add(postKey(post))
       else selected.delete(postKey(post))
     }
@@ -1141,10 +1283,27 @@
     event.preventDefault()
     deletePosts(selectedInView())
   })
-  new IntersectionObserver((entries) => {
-    if (entries.some(entry => entry.isIntersecting))
-      fill()
-  }, { root: feed, rootMargin: '800px' }).observe(more)
+  let scrollScheduled = false
+  feed.addEventListener('scroll', () => {
+    if (applyingAnchor || scrollScheduled)
+      return
+    scrollScheduled = true
+    requestAnimationFrame(() => {
+      scrollScheduled = false
+      renderWindow()
+    })
+  }, { passive: true })
+  let layoutWidth = pageMain.clientWidth
+  new ResizeObserver(() => {
+    const width = pageMain.clientWidth
+    if (width === layoutWidth && columnCount() === columns)
+      return
+    layoutWidth = width
+    rowHeight = []
+    offsetsValid = false
+    renderedKey = ''
+    renderWindow()
+  }).observe(pageMain)
   refreshShown(true)
 </script>
 </html>
