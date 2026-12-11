@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { auditDeletedContentKeys, pruneDeletedContentKeys } from '../src/posts/deleted-content-key.ts'
 import { contentKey } from '../src/posts/post-list-change.ts'
 
@@ -69,4 +69,42 @@ test('prune drops unkeyed tombstones and matching local copies', async () => {
   expect(again.unverified).toBe(1)
   expect(again.mismatched).toBe(1)
   expect(await fs.readFile(file, 'utf8')).toBe(text)
+})
+
+test('prune reads only tombstone candidates and rechecks a replaced detail before removal', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'deleted-content-key-'))
+  const firstSite = 'idh166.com'
+  const secondSite = 'yq141.com'
+  const detailDir = (site: string) => path.join(root, site, 'api', 'posts')
+  const candidate = path.join(detailDir(firstSite), 'post_7.json')
+  const unrelated = path.join(detailDir(firstSite), 'post_8.json')
+  const otherSite = path.join(detailDir(secondSite), 'post_7.json')
+  const replacement = { ...alpha, content: 'replacement version' }
+  const detail = (result: object) => JSON.stringify({ code: 0, result })
+  await fs.mkdir(detailDir(firstSite), { recursive: true })
+  await fs.mkdir(detailDir(secondSite), { recursive: true })
+  await fs.writeFile(candidate, detail(alpha))
+  await fs.writeFile(unrelated, detail({ id: 8, content: 'no tombstone' }))
+  await fs.writeFile(otherSite, detail(alpha))
+  await fs.writeFile(path.join(root, 'deleted-posts.jsonl'), JSON.stringify({ site: firstSite, id: 7, contentKey: alphaKey }) + '\n')
+  const originalReadFile = fs.readFile
+  let candidateReads = 0
+  const readFile = vi.spyOn(fs, 'readFile').mockImplementation(async (...args) => {
+    const data = await originalReadFile(...args)
+    if (args[0] === candidate && ++candidateReads === 1)
+      await fs.writeFile(candidate, detail(replacement))
+    return data
+  })
+  try {
+    const audit = await pruneDeletedContentKeys(root)
+    expect(audit).toMatchObject({ valid: 1, detailCopies: 0, rewritten: false })
+    expect(candidateReads).toBe(2)
+    expect(readFile.mock.calls.map(([file]) => file)).not.toContain(unrelated)
+    expect(readFile.mock.calls.map(([file]) => file)).not.toContain(otherSite)
+    expect(await originalReadFile(candidate, 'utf8')).toBe(detail(replacement))
+  }
+  finally {
+    readFile.mockRestore()
+    await fs.rm(root, { recursive: true, force: true })
+  }
 })

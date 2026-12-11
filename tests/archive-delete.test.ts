@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { archiveBuilderStamp, ArchiveBuilderStaleError } from '../src/archive/archive-builder-stamp.ts'
 import { deleteArchivePosts, publishIncrementalArchive } from '../src/archive/archive.ts'
 import type { CrawlOptions } from '../src/crawler/crawler.ts'
@@ -63,6 +63,30 @@ test('deleteArchivePosts removes the source record, detail, private image, and p
     expect(again.trim().split(/\r?\n/)).toHaveLength(1)
   }
   finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test('batch deletion indexes each site once per phase and preserves a normalized shared path', async () => {
+  const root = await fixture()
+  const detailDir = path.join(root, 'idh166.com', 'api', 'posts')
+  const merged = path.join(root, 'posts-merged.jsonl')
+  const posts = (await fs.readFile(merged, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+  const third = { ...posts[0], id: 3, content: 'another independent post', images: [...posts[1].images] }
+  posts[1].images[0].path = 'idh166.com/media/sub/../shared.jpg'
+  await fs.writeFile(merged, [...posts, third].map(row => JSON.stringify(row)).join('\n') + '\n')
+  await fs.writeFile(path.join(detailDir, 'post_3.json'), JSON.stringify({ code: 0, result: { id: 3 } }))
+  const readDirectory = vi.spyOn(fs, 'readdir')
+  try {
+    const sources = [{ site: 'idh166.com', id: 1 }, { site: 'idh166.com', id: 3 }]
+    expect(await deleteArchivePosts(root, sources)).toEqual(sources)
+    expect(readDirectory.mock.calls.filter(([file]) => file === detailDir)).toHaveLength(3)
+    expect(await fs.readdir(detailDir)).toEqual(['post_2.json'])
+    expect(await fs.readFile(path.join(root, 'idh166.com', 'media', 'shared.jpg'), 'utf8')).toBe('shared')
+    expect((await fs.readFile(merged, 'utf8')).trim().split('\n').map(line => JSON.parse(line).id)).toEqual([2])
+  }
+  finally {
+    readDirectory.mockRestore()
     await fs.rm(root, { recursive: true, force: true })
   }
 })

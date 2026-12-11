@@ -546,10 +546,6 @@ function rowSources(post: ArchiveInput): Array<{ site: string, id: number, conte
     : { site: post.site, id: post.id }]
 }
 
-function sameSiteId(left: { site: string, id: number }, right: { site: string, id: number }): boolean {
-  return left.site.toLowerCase() === right.site.toLowerCase() && left.id === right.id
-}
-
 function mergedIdentity(post: { site: string, id: number, contentKey?: string }): string {
   const base = `${post.site.toLowerCase()}#${post.id}`
   return post.contentKey ? `${base}#${post.contentKey}` : base
@@ -740,10 +736,6 @@ function assertInside(root: string, candidate: string): string {
   return resolved
 }
 
-function samePath(left: string, right: string): boolean {
-  return path.normalize(left) === path.normalize(right)
-}
-
 function sourceKey(source: ArchiveSource): string {
   return source.contentKey ? `${source.site}#${source.id}#${source.contentKey}` : `${source.site}#${source.id}`
 }
@@ -776,32 +768,36 @@ async function matchedSources(root: string, post: ArchiveInput, requested: Map<s
   return keys
 }
 
-async function matchingDetailFiles(root: string, source: ArchiveSource): Promise<string[]> {
-  const dir = path.join(root, source.site, 'api', 'posts')
-  let names: string[] = []
-  try {
-    names = await fs.readdir(dir)
+async function indexDetailFiles(root: string, sources: Iterable<ArchiveSource>): Promise<Map<string, Map<number, string[]>>> {
+  const index = new Map<string, Map<number, string[]>>()
+  for (const { site, id } of sources) {
+    const byId = index.get(site) ?? new Map<number, string[]>()
+    if (!byId.has(id)) byId.set(id, [])
+    index.set(site, byId)
   }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-      return []
-    throw error
-  }
-  const files: string[] = []
-  for (const name of names) {
-    const match = DETAIL_NAME.exec(name)
-    if (!match || Number(match[1]) !== source.id)
-      continue
-    const file = path.join(dir, name)
-    if (!source.contentKey) {
-      files.push(file)
-      continue
+  for (const [site, byId] of index) {
+    const dir = path.join(root, site, 'api', 'posts')
+    const names = await fs.readdir(dir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return [] as string[]
+      throw error
+    })
+    for (const name of names) {
+      const match = DETAIL_NAME.exec(name)
+      if (match) byId.get(Number(match[1]))?.push(path.join(dir, name))
     }
-    const result = await readDetailResult(file)
-    if (result && contentKey(result) === source.contentKey)
-      files.push(file)
   }
-  return files
+  return index
+}
+
+async function matchingDetailFiles(files: string[], contentKeyToMatch?: string): Promise<string[]> {
+  if (!contentKeyToMatch) return files
+  const matched: string[] = []
+  for (const file of files) {
+    const result = await readDetailResult(file)
+    if (result && contentKey(result) === contentKeyToMatch)
+      matched.push(file)
+  }
+  return matched
 }
 
 function mediaPathsFromResult(site: string, result: Record<string, unknown> | null): string[] {
@@ -874,12 +870,13 @@ async function deleteArchivePostsUnlocked(outDir: string, sources: ArchiveSource
   const affected = new Set([...requested.values(), ...removedPosts.flatMap(rowSources)].map(source => mergedIdentity({ site: source.site, id: source.id })))
   const sites = new Set([...affected].map(identity => identity.split('#')[0]))
   const local = new Map(await Promise.all([...sites].map(async site => [site, await loadSiteVersions(root, root, site)] as const)))
+  const detailIndex = await indexDetailFiles(root, requested.values())
   const tombstones = new Map<string, ArchiveSource>()
   const present: ArchiveSource[] = []
   const detailFiles = new Map<string, string[]>()
   for (const source of requested.values()) {
     const saved = (local.get(source.site) ?? []).filter(version => version.post.id === source.id && (!source.contentKey || source.contentKey === version.contentKey))
-    const files = await matchingDetailFiles(root, source)
+    const files = await matchingDetailFiles(detailIndex.get(source.site)?.get(source.id) ?? [], source.contentKey)
     if (!removedKeys.has(sourceKey(source)) && !files.length && !saved.length) continue
     detailFiles.set(sourceKey(source), files)
     present.push(source)
@@ -944,7 +941,7 @@ async function deleteArchivePostsUnlocked(outDir: string, sources: ArchiveSource
   }
   const filesToDelete: string[] = []
   for (const imagePath of imagePaths) {
-    if ([...keptImages].some(kept => samePath(kept, imagePath)))
+    if (keptImages.has(path.normalize(imagePath)))
       continue
     filesToDelete.push(assertInside(root, path.resolve(root, imagePath)))
   }
@@ -996,11 +993,14 @@ async function finishDeletion(root: string, journal: DeletionJournal): Promise<v
   await pruneDeletedPostRows(root, journal.tombstones)
 
   const referenced = new Set(journal.posts.flatMap(post => post.images.flatMap(image => image.path ? [path.normalize(image.path)] : [])))
+  const liveSources = new Set(journal.posts.flatMap(rowSources).map(({ site, id }) => mergedIdentity({ site, id })))
+  const detailIndex = await indexDetailFiles(root, sources.values())
   const removedBySite = new Map<string, Set<number>>()
   for (const source of sources.values()) {
-    for (const file of await matchingDetailFiles(root, source))
+    const files = await matchingDetailFiles(detailIndex.get(source.site)?.get(source.id) ?? [], source.contentKey)
+    for (const file of files)
       await fs.rm(assertInside(root, file), { force: true })
-    if (journal.posts.some(post => rowSources(post).some(live => sameSiteId(live, source)))) continue
+    if (liveSources.has(mergedIdentity({ site: source.site, id: source.id }))) continue
     const ids = removedBySite.get(source.site) ?? new Set<number>()
     ids.add(source.id)
     removedBySite.set(source.site, ids)

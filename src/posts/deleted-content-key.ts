@@ -75,10 +75,33 @@ function addKey(
   keys.set(identity, set);
 }
 
+interface TombstoneSelection {
+  sites: ReadonlySet<string>;
+  keys: ReadonlyMap<string, ReadonlySet<string>>;
+  matchingDetails: Array<{ file: string; id: number; key: string }>;
+}
+
+async function readDetailKey(
+  file: string,
+  id: number,
+  version?: string,
+): Promise<string | undefined> {
+  let saved: Record<string, unknown> | null;
+  try {
+    saved = savedPostResult(JSON.parse(await fs.readFile(file, "utf8")));
+  } catch {
+    return;
+  }
+  if (!saved || saved.id !== id) return;
+  const key = contentKey(saved);
+  if (!version || version === key) return key;
+}
+
 async function addDetailKeys(
   detailDir: string,
   site: string,
   keys: Map<string, Set<string>>,
+  selection?: TombstoneSelection,
 ): Promise<void> {
   let names: string[] = [];
   try {
@@ -90,19 +113,14 @@ async function addDetailKeys(
   for (const name of names) {
     const match = DETAIL_NAME.exec(name);
     if (!match) continue;
-    let saved: Record<string, unknown> | null;
-    try {
-      saved = savedPostResult(
-        JSON.parse(await fs.readFile(path.join(detailDir, name), "utf8")),
-      );
-    } catch {
-      continue;
-    }
     const id = Number(match[1]);
-    if (!saved || saved.id !== id) continue;
-    const key = contentKey(saved);
-    if (match[2] && match[2] !== key) continue;
+    const expected = selection?.keys.get(archiveContentIdentity(site, id));
+    if (selection && !expected) continue;
+    const file = path.join(detailDir, name);
+    const key = await readDetailKey(file, id, match[2]);
+    if (!key) continue;
     addKey(keys, site, id, key);
+    if (expected?.has(key)) selection?.matchingDetails.push({ file, id, key });
   }
 }
 
@@ -110,6 +128,7 @@ async function addJsonlKeys(
   filePath: string,
   site: string,
   keys: Map<string, Set<string>>,
+  selection?: TombstoneSelection,
 ): Promise<void> {
   let text = "";
   try {
@@ -124,6 +143,7 @@ async function addJsonlKeys(
       const saved = savedPostResult(JSON.parse(line));
       const id = saved?.id;
       if (!saved || typeof id !== "number") continue;
+      if (selection && !selection.keys.has(archiveContentIdentity(site, id))) continue;
       addKey(keys, site, id, contentKey(saved));
     } catch {
       // ignore a truncated trailing line
@@ -131,8 +151,9 @@ async function addJsonlKeys(
   }
 }
 
-export async function loadArchiveContentKeys(
+async function collectArchiveContentKeys(
   archiveDir: string,
+  selection?: TombstoneSelection,
 ): Promise<Map<string, Set<string>>> {
   const keys = new Map<string, Set<string>>();
   let entries: Dirent[] = [];
@@ -144,11 +165,16 @@ export async function loadArchiveContentKeys(
   }
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
+    if (selection && !selection.sites.has(entry.name.toLowerCase())) continue;
     const siteDir = path.join(archiveDir, entry.name);
-    await addDetailKeys(path.join(siteDir, "api", "posts"), entry.name, keys);
-    await addJsonlKeys(path.join(siteDir, "posts.jsonl"), entry.name, keys);
+    await addDetailKeys(path.join(siteDir, "api", "posts"), entry.name, keys, selection);
+    await addJsonlKeys(path.join(siteDir, "posts.jsonl"), entry.name, keys, selection);
   }
   return keys;
+}
+
+export function loadArchiveContentKeys(archiveDir: string): Promise<Map<string, Set<string>>> {
+  return collectArchiveContentKeys(archiveDir);
 }
 
 async function replaceFile(filePath: string, text: string): Promise<void> {
@@ -181,15 +207,6 @@ function tombstoneKeys(
   return keys;
 }
 
-function matchesTombstone(
-  keys: ReadonlyMap<string, ReadonlySet<string>>,
-  site: string,
-  id: number,
-  key: string,
-): boolean {
-  return keys.get(archiveContentIdentity(site, id))?.has(key) ?? false;
-}
-
 function insideArchive(archiveDir: string, candidate: string): string {
   const root = path.resolve(archiveDir);
   const resolved = path.resolve(candidate);
@@ -202,41 +219,6 @@ function insideArchive(archiveDir: string, candidate: string): string {
   )
     throw new Error("Refusing to touch a path outside the archive");
   return resolved;
-}
-
-async function removeMatchingDetails(
-  archiveDir: string,
-  detailDir: string,
-  site: string,
-  keys: ReadonlyMap<string, ReadonlySet<string>>,
-): Promise<number> {
-  let names: string[] = [];
-  try {
-    names = await fs.readdir(detailDir);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    return 0;
-  }
-  let removed = 0;
-  for (const name of names) {
-    const match = DETAIL_NAME.exec(name);
-    if (!match) continue;
-    const filePath = path.join(detailDir, name);
-    let saved: Record<string, unknown> | null;
-    try {
-      saved = savedPostResult(JSON.parse(await fs.readFile(filePath, "utf8")));
-    } catch {
-      continue;
-    }
-    const id = Number(match[1]);
-    if (!saved || saved.id !== id) continue;
-    const key = contentKey(saved);
-    if (match[2] && match[2] !== key) continue;
-    if (!matchesTombstone(keys, site, id, key)) continue;
-    await fs.rm(insideArchive(archiveDir, filePath));
-    removed++;
-  }
-  return removed;
 }
 
 async function removeMatchingJsonl(
@@ -263,7 +245,7 @@ async function removeMatchingJsonl(
       if (
         saved &&
         typeof id === "number" &&
-        matchesTombstone(keys, site, id, contentKey(saved))
+        keys.get(archiveContentIdentity(site, id))?.has(contentKey(saved))
       )
         drop = true;
     } catch {
@@ -297,51 +279,26 @@ export async function pruneDeletedPostRows(
   return removed;
 }
 
-async function removeDeletedCopies(
-  archiveDir: string,
-  records: readonly DeletedPost[],
-): Promise<{ detailFiles: number; jsonlLines: number }> {
-  const keys = tombstoneKeys(records);
-  if (keys.size === 0) return { detailFiles: 0, jsonlLines: 0 };
-  let entries: Dirent[] = [];
-  try {
-    entries = await fs.readdir(archiveDir, { withFileTypes: true });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    return { detailFiles: 0, jsonlLines: 0 };
-  }
-  let detailFiles = 0;
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const siteDir = path.join(archiveDir, entry.name);
-    detailFiles += await removeMatchingDetails(
-      archiveDir,
-      path.join(siteDir, "api", "posts"),
-      entry.name,
-      keys,
-    );
-  }
-  const jsonlLines = await pruneDeletedPostRows(archiveDir, records);
-  return { detailFiles, jsonlLines };
-}
-
 export async function pruneDeletedContentKeys(
   archiveDir: string,
 ): Promise<DeletedContentKeyAudit> {
   const filePath = path.join(archiveDir, DELETED_POSTS_FILE);
   const records = await readDeletedPostFile(filePath);
-  const audit = auditDeletedContentKeys(
-    records,
-    await loadArchiveContentKeys(archiveDir),
-  );
-  const copies = await removeDeletedCopies(archiveDir, audit.kept);
-  if (audit.removed.length === 0) {
-    return {
-      ...audit,
-      detailCopies: copies.detailFiles,
-      jsonlCopies: copies.jsonlLines,
-    };
+  const selection: TombstoneSelection = {
+    sites: new Set(records.filter(record => record.contentKey).map(record => record.site.toLowerCase())),
+    keys: tombstoneKeys(records),
+    matchingDetails: [],
+  };
+  const known = selection.keys.size ? await collectArchiveContentKeys(archiveDir, selection) : new Map<string, Set<string>>();
+  const audit = auditDeletedContentKeys(records, known);
+  for (const { file, id, key } of selection.matchingDetails) {
+    // Recheck confirmed copies at removal time, including a file replaced since the audit.
+    if (await readDetailKey(file, id, key) !== key) continue;
+    await fs.rm(insideArchive(archiveDir, file));
+    audit.detailCopies++;
   }
+  audit.jsonlCopies = await pruneDeletedPostRows(archiveDir, audit.kept);
+  if (audit.removed.length === 0) return audit;
   const lines = audit.kept.map((post) =>
     JSON.stringify({
       site: post.site,
@@ -354,10 +311,5 @@ export async function pruneDeletedContentKeys(
     filePath,
     lines.length === 0 ? "" : `${lines.join("\n")}\n`,
   );
-  return {
-    ...audit,
-    rewritten: true,
-    detailCopies: copies.detailFiles,
-    jsonlCopies: copies.jsonlLines,
-  };
+  return { ...audit, rewritten: true };
 }
