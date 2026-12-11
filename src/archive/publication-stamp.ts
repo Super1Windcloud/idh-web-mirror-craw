@@ -15,6 +15,11 @@ export async function fileStamp(file: string): Promise<string> {
   }
 }
 
+export async function archiveInputRevision(outDir: string, root: string, tombstoneRoot = root): Promise<string> {
+  const files = [path.join(root, 'posts-merged.jsonl'), ...deletedPostFiles(outDir, tombstoneRoot)]
+  return JSON.stringify(await Promise.all(files.map(fileStamp)))
+}
+
 // Compare cheap metadata first. A missing or changed input triggers the canonical full rebuild.
 export async function publicationStamp(outDir: string, root: string, sites: string[], missingMedia: string[]): Promise<string> {
   const hash = createHash('sha256')

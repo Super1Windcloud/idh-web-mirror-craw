@@ -129,7 +129,7 @@ function parseArgs(argv: string[]): CliArgs {
 }
 
 function showHelp(args: CliArgs): void {
-  const command = args.incremental ? 'crawl:incremental' : args.archive ? 'crawl:archive' : args.firecrawl ? 'crawl:firecrawl' : args.postsOnly ? 'crawl:posts' : 'crawl'
+  const command = args.incremental ? 'crawl:incremental' : args.archive ? 'archive' : args.firecrawl ? 'crawl:firecrawl' : args.postsOnly ? 'crawl:posts' : 'crawl'
   console.log(`Usage: npm run ${command} -- [options]
 
 Options:

@@ -105,10 +105,12 @@ npm run crawl:posts
 ### 一键生成离线图文 HTML
 
 ```bash
-npm run crawl:archive
+npm run archive
 ```
 
-命令读取 `.env` 中的 `CRAWL_SITES` 和站点授权，刷新公开帖子列表，复用缓存详情和图片，再生成 `data/authenticated/posts-merged.jsonl` 与 `data/authenticated/index.html`。可通过 `--out` 指定其他目录，例如 `npm run crawl:archive -- --out data/new-archive`。
+命令读取 `.env` 中的 `CRAWL_SITES` 和站点授权，刷新公开帖子列表，复用缓存详情和图片，再生成 `data/authenticated/posts-merged.jsonl` 与 `data/authenticated/index.html`。可通过 `--out` 指定其他目录，例如 `npm run archive -- --out data/new-archive`。
+
+全量抓取在独立目录暂存网络结果，期间归档服务仍可处理删除。发布前在锁内复核归档索引和删除记录；发现变化时丢弃过期暂存，按当前版本重新抓取一次。
 
 已配置账号和密码的站点，Token 缺失或过期时会用 grok CLI 识别验证码并重新登录。站点登录配置留空时按匿名身份请求。默认使用原生直连。
 

@@ -3,9 +3,10 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { archiveBuilderStamp } from './archive-builder-stamp.ts'
-import { publicationStamp } from './publication-stamp.ts'
+import { archiveInputRevision, fileStamp, publicationStamp } from './publication-stamp.ts'
 import { withArchiveLock } from './archive-lock.ts'
 import { comparePostImages, type CrawlOptions, type PostImageRecord, mediaRelativePath, postTags, SiteCrawler } from '../crawler/crawler.ts'
+import { crawlWorkDir, installSiteFiles } from '../crawler/staged-files.ts'
 import { readDeletedPosts, recordDeletedPosts, type DeletedPost } from '../posts/deleted-posts.ts'
 import { pruneDeletedPostRows } from '../posts/deleted-content-key.ts'
 import { archiveRootFor } from '../incremental/incremental.ts'
@@ -320,14 +321,63 @@ async function rebuildIndexUnlocked(root: string): Promise<number> {
 export async function crawlPostArchive(sites: string[], options: CrawlOptions): Promise<void> {
   if (options.incremental)
     throw new Error('incremental crawl cannot rewrite the archive')
-  await withArchiveLock(options.outDir, async () => {
-    await recoverArchiveDeletion(options.outDir)
-    const posts: PostImageRecord[] = []
-    for (const site of new Set(sites)) {
-      for (const post of await crawlSite(site, options))
-        posts.push(post)
+  const selected = [...new Set(sites)]
+  for (const site of selected) {
+    if (!site || site === '.' || site === '..' || path.basename(site) !== site)
+      throw new Error('Invalid archive site')
+  }
+  const root = path.resolve(options.outDir)
+  const cacheRoot = path.resolve(options.archiveRoot ?? root)
+  const tombstoneRoot = options.archiveRoot ? cacheRoot : path.join(root, 'authenticated')
+  const work = crawlWorkDir(root)
+  const inputRevision = async () => JSON.stringify(await Promise.all([
+    archiveInputRevision(root, root, tombstoneRoot), fileStamp(path.join(root, 'index.html')),
+  ]))
+
+  await withArchiveLock(work, async () => {
+    for (const entry of await fs.readdir(work, { withFileTypes: true })) {
+      if (entry.isDirectory() && /^full-[a-zA-Z0-9]{6}$/.test(entry.name))
+        await fs.rm(path.join(work, entry.name), { recursive: true, force: true })
     }
-    await writeArchiveFiles(posts, options.outDir, options.log)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const revision = await withArchiveLock(root, async () => {
+        await recoverArchiveDeletion(root)
+        return inputRevision()
+      })
+      const stageDir = await fs.mkdtemp(path.join(work, 'full-'))
+      try {
+        const posts: PostImageRecord[] = []
+        let failure: { error: unknown } | undefined
+        try {
+          const stagedOptions = { ...options, outDir: root, stageDir }
+          for (const site of selected) {
+            for (const post of await crawlSite(site, stagedOptions))
+              posts.push(post)
+          }
+        }
+        catch (error) { failure = { error } }
+
+        const published = await withArchiveLock(root, async () => {
+          await recoverArchiveDeletion(root)
+          if (await inputRevision() !== revision) return false
+          // Preserve the completed caches of a failed crawl so the next invocation can resume.
+          for (const site of selected) {
+            const staged = path.join(stageDir, site)
+            if (await fileStamp(staged) !== '-')
+              await installSiteFiles(staged, path.join(cacheRoot, site), 'archive')
+          }
+          if (failure) throw failure.error
+          await writeArchiveFiles(posts, root, options.log)
+          return true
+        })
+        if (published) return
+        if (failure) throw failure.error
+      }
+      finally { await fs.rm(stageDir, { recursive: true, force: true }) }
+      if (attempt === 0)
+        options.log('全量抓取期间归档已变化，按当前归档重新抓取')
+    }
+    throw new Error('归档连续变化，未发布过期的全量抓取结果')
   })
 }
 

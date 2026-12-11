@@ -5,55 +5,9 @@ import { randomUUID } from 'node:crypto'
 import { withArchiveLock } from '../archive/archive-lock.ts'
 import { PENDING_ARCHIVE_INDEX, publishIncrementalArchive, recoverArchiveDeletion } from '../archive/archive.ts'
 import { crawlSites, type CrawlOptions, type SiteReport } from '../crawler/crawler.ts'
+import { crawlWorkDir, installSiteFiles, textOrEmpty } from '../crawler/staged-files.ts'
 import { pinArchiveRoot } from './incremental.ts'
-import { deletedPostFiles } from '../posts/deleted-posts.ts'
-import { fileStamp } from '../archive/publication-stamp.ts'
-
-async function textOrEmpty(file: string): Promise<string> {
-  try { return await fs.readFile(file, 'utf8') }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''
-    throw error
-  }
-}
-
-// Only staged files are visited. Existing immutable cache files win, and JSONL deltas
-// are idempotent if a process exits between installation and publication.
-async function installDirectory(from: string, to: string, siteRoot = true): Promise<void> {
-  await fs.mkdir(to, { recursive: true })
-  for (const entry of await fs.readdir(from, { withFileTypes: true })) {
-    const staged = path.join(from, entry.name)
-    const target = path.join(to, entry.name)
-    if (entry.isDirectory()) {
-      await installDirectory(staged, target, false)
-      continue
-    }
-    if (!entry.isFile()) throw new Error('Unexpected staged entry: ' + entry.name)
-    if (siteRoot && ['posts.jsonl', 'comments.jsonl', 'users.jsonl', 'failures.jsonl', 'media-manifest.jsonl'].includes(entry.name)) {
-      const previous = await textOrEmpty(target)
-      const seen = new Set(previous.split(/\r?\n/))
-      const additions = (await fs.readFile(staged, 'utf8')).split(/\r?\n/).filter(line => line && !seen.has(line))
-      if (additions.length)
-        await writeAtomic(target, previous + (previous && !previous.endsWith('\n') ? '\n' : '') + additions.join('\n') + '\n')
-      continue
-    }
-    if (siteRoot && entry.name === 'report.json') {
-      await writeAtomic(target, await fs.readFile(staged, 'utf8'))
-      continue
-    }
-    const info = await fs.stat(target).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return undefined
-      throw error
-    })
-    if (info && info.size > 0) continue
-    const temp = target + '.' + randomUUID() + '.tmp'
-    try {
-      await fs.copyFile(staged, temp, fs.constants.COPYFILE_EXCL)
-      await fs.rename(temp, target)
-    }
-    finally { await fs.rm(temp, { force: true }) }
-  }
-}
+import { archiveInputRevision, fileStamp } from '../archive/publication-stamp.ts'
 
 interface PendingRun {
   id: string
@@ -84,7 +38,7 @@ export async function crawlAndPublish(sites: string[], options: CrawlOptions, pr
       throw new Error('Invalid archive site')
   }
   const root = await pinArchiveRoot(options.outDir)
-  const work = path.join(path.dirname(root), '.' + path.basename(root) + '-crawl-work')
+  const work = crawlWorkDir(root)
   function stageFor(id: string): string {
     if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error('Invalid crawl run id')
     const stage = path.resolve(work, 'stage-' + id)
@@ -96,9 +50,7 @@ export async function crawlAndPublish(sites: string[], options: CrawlOptions, pr
   // both publishes the final index and leaves durable evidence in a tracked run.
   const pendingIndex = path.join(root, PENDING_ARCHIVE_INDEX)
   const indexWasPublished = async (run: PendingRun) => run.tracksIndexRename && await fileStamp(pendingIndex) === '-'
-  const inputRevision = async () => JSON.stringify(await Promise.all([
-    path.join(root, 'posts-merged.jsonl'), ...deletedPostFiles(options.outDir, root),
-  ].map(fileStamp)))
+  const inputRevision = () => archiveInputRevision(options.outDir, root)
   const logRun = async (run: PendingRun, status: string, error?: string) => {
     const report = JSON.stringify({ runId: run.id, startedAt: run.startedAt, finishedAt: run.finishedAt ?? new Date().toISOString(), status, publication: run.publication, error, sites: run.reports }, null, 2) + '\n'
     await writeAtomic(path.join(options.outDir, 'runs', run.id + '.json'), report)
@@ -134,7 +86,7 @@ export async function crawlAndPublish(sites: string[], options: CrawlOptions, pr
         if (!site || site === '.' || site === '..' || path.basename(site) !== site)
           throw new Error('Invalid archive site')
         const directory = path.join(stage, site)
-        if (await fileStamp(directory) !== '-') await installDirectory(directory, path.join(root, site))
+        if (await fileStamp(directory) !== '-') await installSiteFiles(directory, path.join(root, site), 'incremental')
       }
       run.publication = await publishIncrementalArchive(run.sites, { ...options, archiveRoot: root }, {
         crawlIncomplete: Boolean(run.error), runId: run.id, trackIndexRename: run.tracksIndexRename,

@@ -59,6 +59,76 @@ test('archive refresh waits for the owner and replaces a cached empty list with 
   expect(await fs.readFile(path.join(options.outDir, 'index.html'), 'utf8')).toContain(post.content)
   const merged = JSON.parse(await fs.readFile(path.join(options.outDir, 'posts-merged.jsonl'), 'utf8'))
   expect(merged.id).toBe(post.id)
+  expect(merged.images[0].path).toBe(`${host}/media/picture.jpg`)
+  const list = JSON.parse(await fs.readFile(path.join(api, 'list_lastPostNew_p1.json'), 'utf8'))
+  expect(list.result.data[0].id).toBe(post.id)
+  expect(await fs.readFile(path.join(options.outDir, host, 'media', 'picture.jpg'), 'utf8')).toBe('image')
+})
+
+test('a deletion can finish during a full archive crawl and invalidates its staged result', async () => {
+  const options = { ...await fixture(), incremental: false, refresh: true }
+  const initial = mockSite()
+  const service = initial.getMockImplementation()!
+  await crawlPostArchive([host], options)
+  const next = { id: 8, title: 'new', content: 'new archive post', media: [] }
+  const fetching = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  let firstPages = 0
+  initial.mockImplementation(async input => {
+    const url = new URL(input)
+    if (url.pathname.endsWith('/post/lastPostNew') && url.searchParams.get('page') === '1') {
+      firstPages++
+      return Response.json({ code: 0, result: { data: [post, next] } })
+    }
+    if (url.pathname.endsWith('/post/lastPostNew') && url.searchParams.get('page') === '2' && firstPages === 1) {
+      fetching.resolve()
+      await resume.promise
+    }
+    if (url.pathname.endsWith('/post/detail') && url.searchParams.get('id') === String(next.id))
+      return Response.json({ code: 0, result: next })
+    return service(input)
+  })
+
+  const running = crawlPostArchive([host], options)
+  await fetching.promise
+  const source = { site: host, id: post.id, contentKey: contentKey(post) }
+  let removed = false
+  const deleting = deleteArchivePosts(options.outDir, [source]).then(result => {
+    removed = true
+    return result
+  })
+  const mergedPath = path.join(options.outDir, 'posts-merged.jsonl')
+  try {
+    await expect.poll(() => removed, { timeout: 1000 }).toBe(true)
+    expect(await deleting).toEqual([source])
+    expect(await fs.readFile(mergedPath, 'utf8')).toBe('')
+    const cached = JSON.parse(await fs.readFile(path.join(options.outDir, host, 'api', 'list_lastPostNew_p1.json'), 'utf8'))
+    expect(cached.result.data.map((row: { id: number }) => row.id)).toEqual([post.id])
+  }
+  finally {
+    resume.resolve()
+    await Promise.all([running, deleting])
+  }
+
+  expect(firstPages).toBe(2)
+  const merged = JSON.parse(await fs.readFile(mergedPath, 'utf8'))
+  expect(merged.id).toBe(next.id)
+  expect(JSON.parse(await fs.readFile(path.join(options.outDir, host, 'api', 'list_lastPostNew_p1.json'), 'utf8')).result.data).toEqual([post, next])
+  await expect(fs.access(path.join(options.outDir, host, 'api', 'posts', `post_${post.id}.json`))).rejects.toMatchObject({ code: 'ENOENT' })
+  await expect(fs.access(path.join(options.outDir, host, 'media', 'picture.jpg'))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+test('an incomplete full archive keeps completed caches for a later run without publishing', async () => {
+  const options = { ...await fixture(), incremental: false, refresh: true }
+  const index = path.join(options.outDir, 'index.html')
+  await fs.writeFile(index, '<html>previous</html>')
+  mockSite(page => Response.json({ code: page === 2 ? 500 : 0, result: { data: page === 1 ? [post] : [] } }))
+
+  await expect(crawlPostArchive([host], options)).rejects.toThrow('post discovery incomplete')
+  const list = JSON.parse(await fs.readFile(path.join(options.outDir, host, 'api', 'list_lastPostNew_p1.json'), 'utf8'))
+  expect(list.result.data[0].id).toBe(post.id)
+  expect(await fs.readFile(index, 'utf8')).toBe('<html>previous</html>')
+  await expect(fs.access(path.join(options.outDir, 'posts-merged.jsonl'))).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
 test('simultaneous stale lock recovery keeps writers mutually exclusive', async () => {

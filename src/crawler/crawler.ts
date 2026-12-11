@@ -1,3 +1,4 @@
+import type { Stats } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { readDeletedPosts, type DeletedPost } from '../posts/deleted-posts.ts'
@@ -441,19 +442,36 @@ export class SiteCrawler {
   }
 
   async runPostImages(): Promise<PostImageRecord[]> {
+    try {
+      return await this.collectPostImages()
+    }
+    finally {
+      const writes = await Promise.allSettled([this.mediaFile.flush(), this.failuresFile.flush()])
+      for (const result of writes) {
+        if (result.status === 'rejected') throw result.reason
+      }
+    }
+  }
+
+  private async collectPostImages(): Promise<PostImageRecord[]> {
     this.log(`[${this.host}] discovering public posts`)
     await fs.mkdir(this.outputPath(this.apiDir), { recursive: true })
     await this.loadDeletedIds()
     await this.fetchStaticInfo(true)
     await this.fetchTopics(false)
     await this.enumeratePostIds()
-    if (this.failures.length) {
-      await this.failuresFile.flush()
+    if (this.failures.length)
       throw new Error(`[${this.host}] post discovery incomplete: ${this.failures[0].message}`)
-    }
 
     const detailDir = path.join(this.apiDir, 'posts')
     const versions = await this.readImageVersions(detailDir)
+    const stagedDetails = this.outputPath(detailDir)
+    if (stagedDetails !== detailDir) {
+      for (const [id, staged] of await this.readImageVersions(stagedDetails)) {
+        const existing = versions.get(id) ?? []
+        versions.set(id, [...existing, ...staged.filter(version => !existing.some(saved => saved.key === version.key))])
+      }
+    }
     const previous = await readJsonl<PostDetail>(path.join(this.baseDir, 'posts.jsonl'))
     for (const row of previous) {
       if (typeof row.id !== 'number' || versions.has(row.id))
@@ -509,7 +527,7 @@ export class SiteCrawler {
       const key = contentKey(saved)
       if (keyed.has(`${id}#${key}`))
         return
-      await writeIfAbsent(path.join(detailDir, `post_${id}.json`), `${JSON.stringify(response, null, 1)}\n`)
+      await writeIfAbsent(this.outputPath(path.join(detailDir, `post_${id}.json`)), `${JSON.stringify(response, null, 1)}\n`)
       const record = this.toPostImage(saved, key)
       if (record)
         posts.push(record)
@@ -517,12 +535,10 @@ export class SiteCrawler {
 
     if (this.opts.downloadMedia)
       await this.downloadMedia(true)
-    await this.mediaFile.flush()
-    await this.failuresFile.flush()
 
     const local = new Set<string>()
     await this.mapLimit(this.mediaTasks, this.opts.concurrency, async ({ filePath }) => {
-      const stat = await fs.stat(filePath).catch(() => null)
+      const stat = await this.mediaFileStat(filePath)
       if (stat?.isFile() && stat.size > 0)
         local.add(path.relative(this.opts.outDir, filePath))
     })
@@ -658,8 +674,11 @@ export class SiteCrawler {
   private async cachedJson<T>(filePath: string, loader: () => Promise<T>, refresh = this.opts.refresh, discover = false, valid?: (data: T) => boolean): Promise<T> {
     if (refresh && this.opts.incremental)
       throw new Error('incremental crawl cannot refresh existing files')
+    const output = this.outputPath(filePath)
     if (!(discover && this.opts.incremental) && !refresh) {
-      const cached = await this.readCache<T>(filePath)
+      let cached = !this.opts.incremental && output !== filePath ? await this.readCache<T>(output) : undefined
+      if (cached === undefined)
+        cached = await this.readCache<T>(filePath)
       if (cached !== undefined && (!valid || valid(cached)))
         return cached
     }
@@ -669,11 +688,11 @@ export class SiteCrawler {
     const body = `${JSON.stringify(data, null, 1)}\n`
     if (this.opts.incremental) {
       if (!discover)
-        await writeIfAbsent(this.outputPath(filePath), body)
+        await writeIfAbsent(output, body)
       return data
     }
-    await fs.mkdir(path.dirname(filePath), { recursive: true })
-    await fs.writeFile(filePath, body)
+    await fs.mkdir(path.dirname(output), { recursive: true })
+    await fs.writeFile(output, body)
     return data
   }
 
@@ -1251,6 +1270,14 @@ export class SiteCrawler {
     return task
   }
 
+  private async mediaFileStat(filePath: string): Promise<Stats | null> {
+    const stat = await fs.stat(filePath).catch(() => null)
+    const output = this.outputPath(filePath)
+    if (this.opts.incremental || output === filePath || (stat?.isFile() && stat.size > 0))
+      return stat
+    return fs.stat(output).catch(() => stat)
+  }
+
   private async downloadMedia(imageOnly = false): Promise<void> {
     const tasks = this.mediaTasks
     this.log(`[${this.host}] downloading media: ${tasks.length}`)
@@ -1258,7 +1285,7 @@ export class SiteCrawler {
     await this.mapLimit(tasks, this.opts.concurrency, async (task) => {
       done++
       try {
-        const stat = await fs.stat(task.filePath).catch(() => null)
+        const stat = await this.mediaFileStat(task.filePath)
         if (stat?.isFile() && stat.size > 0) {
           this.stats.mediaSkipped++
           this.stats.mediaBytes += stat.size
