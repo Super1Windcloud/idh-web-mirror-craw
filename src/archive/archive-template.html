@@ -73,10 +73,18 @@
   input::placeholder { color: var(--muted); opacity: 1; }
   .bulk { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 10px; }
   .choice { display: flex; align-items: center; gap: 6px; width: auto; min-height: 42px; color: var(--ink); }
-  .bulk button, .card-bar button { padding: 8px 12px; }
+  .bulk button, .archive-views button { padding: 8px 12px; }
+  .archive-toolbar { display: flex; flex: none; flex-wrap: wrap; align-items: center; column-gap: 14px; row-gap: 6px; margin: 10px 0; }
+  .archive-views, .card-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+  .archive-views button { min-height: 36px; white-space: nowrap; }
+  .archive-views button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); font-weight: 650; }
+  .archive-toolbar .status { margin: 0; }
+  .favorite-note { flex: none; margin: 0 0 10px; color: var(--muted); font-size: .88rem; }
   button.danger { color: var(--danger); }
   .card-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
-  .card-bar .danger { min-height: 34px; padding: 4px 10px; }
+  .card-actions { justify-content: end; }
+  .card-actions button { min-height: 34px; padding: 4px 10px; white-space: nowrap; }
+  .card-actions .favorite { color: var(--accent); }
   article[data-selected="true"] { box-shadow: inset 0 0 0 2px var(--accent); }
   .status { flex: none; color: var(--muted); margin: 12px 0; font-size: .92rem; }
   .feed { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; overflow-anchor: none; padding-bottom: 32px; }
@@ -274,7 +282,14 @@
       </span>
     </label>
   </div>
-  <p class="status" id="status" role="status"></p>
+  <div class="archive-toolbar">
+    <nav class="archive-views" aria-label="归档视图">
+      <button type="button" id="home-view" aria-pressed="true">首页</button>
+      <button type="button" id="favorites-view" aria-pressed="false">收藏夹</button>
+    </nav>
+    <p class="status" id="status" role="status"></p>
+  </div>
+  <p class="favorite-note" id="favorite-note" role="status" hidden>当前浏览器无法保存收藏，本页刷新后可能丢失。</p>
   <div class="bulk">
     <label class="choice" for="page-all"><input type="checkbox" id="page-all">全选已显示</label>
     <button type="button" id="select-filtered">全选筛选结果</button>
@@ -317,6 +332,9 @@
   const search = document.querySelector('#search')
   const filterKind = document.querySelector('#filter-kind')
   const filterValue = document.querySelector('#filter-value')
+  const homeView = document.querySelector('#home-view')
+  const favoritesView = document.querySelector('#favorites-view')
+  const favoriteNote = document.querySelector('#favorite-note')
   const status = document.querySelector('#status')
   const feed = document.querySelector('#feed')
   const gallery = document.querySelector('#posts')
@@ -345,6 +363,10 @@
   let deleting = false
   let searchable = []
   let shown = []
+  let scopeSize = 0
+  let showingFavorites = false
+  const favoriteStorageKey = 'idh-archive-favorites-v1'
+  let favoriteKeys = readFavoriteKeys() ?? new Set()
   let renderedStart = 0
   let renderedEnd = 0
   const cardGap = 15
@@ -373,6 +395,59 @@
     return post.sources.map(sourceKey).join('|')
   }
 
+  function readFavoriteKeys() {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem(favoriteStorageKey) ?? '[]')
+      return new Set(Array.isArray(saved) ? saved.filter(key => typeof key === 'string') : [])
+    }
+    catch {
+      return null
+    }
+  }
+
+  function updateFavorites(update) {
+    const keys = favoriteNote.hidden ? readFavoriteKeys() ?? favoriteKeys : favoriteKeys
+    update(keys)
+    favoriteKeys = keys
+    try {
+      window.localStorage.setItem(favoriteStorageKey, JSON.stringify([...keys]))
+      favoriteNote.hidden = true
+    }
+    catch {
+      favoriteNote.hidden = false
+    }
+  }
+
+  function moveFavorite(post) {
+    const index = shown.indexOf(post)
+    updateFavorites(keys => {
+      for (const source of post.sources) {
+        const key = sourceKey(source)
+        if (showingFavorites) keys.delete(key)
+        else keys.add(key)
+      }
+    })
+    const key = postKey(post)
+    selected.delete(key)
+    collapsed.delete(key)
+    refreshShown(false)
+    const next = shown[Math.min(index, shown.length - 1)]
+    const nextKey = next && postKey(next)
+    const card = [...cardWindow.children].find(article => article.dataset.key === nextKey)
+    const focus = card?.querySelector('.favorite') ?? (showingFavorites ? favoritesView : homeView)
+    focus.focus({ preventScroll: true })
+  }
+
+  function switchView(favorites) {
+    if (showingFavorites === favorites) return
+    showingFavorites = favorites
+    homeView.setAttribute('aria-pressed', String(!favorites))
+    favoritesView.setAttribute('aria-pressed', String(favorites))
+    search.value = ''
+    filterKind.value = ''
+    refreshShown(true)
+  }
+
   function tagList(post) {
     return (Array.isArray(post.tags) ? post.tags : []).filter(tag => typeof tag === 'string' && tag.trim()).map(tag => tag.trim())
   }
@@ -399,6 +474,7 @@
   function remember(post) {
     return {
       post,
+      sourceKeys: post.sources.map(sourceKey),
       text: [postName(post), ...placeList(post), post.content, ...tagList(post), ...post.sources.flatMap(source => [source.id, postUrl(source)])].join('\n').toLocaleLowerCase(),
     }
   }
@@ -523,9 +599,9 @@
     return /(?:电报|電報|telegram|飛機號|飞机号|(?:^|[^\w])TG(?=[^\w]|$))[^\n]{0,20}(?:@\s*)?[A-Za-z][A-Za-z0-9_]{3,}/i.test(text)
   }
 
-  function filterValues(kind) {
+  function filterValues(kind, items) {
     const values = new Set()
-    for (const { post } of searchable) {
+    for (const { post } of items) {
       if (kind === 'site') {
         for (const source of post.sources)
           values.add(source.site)
@@ -610,7 +686,7 @@
     return a.number - b.number
   }
 
-  function renderFilterValues() {
+  function renderFilterValues(items) {
     const previous = filterValue.value
     const kind = filterKind.value
     filterValue.replaceChildren()
@@ -621,7 +697,7 @@
     filterValue.disabled = !kind
     if (!kind)
       return
-    for (const value of filterValues(kind)) {
+    for (const value of filterValues(kind, items)) {
       const option = document.createElement('option')
       option.value = value
       option.textContent = value
@@ -809,8 +885,9 @@
 
   function updateStatus() {
     status.textContent = '筛选 ' + pack(shown.length) + ' 篇'
-      + (shown.length === searchable.length ? '' : '，共 ' + pack(searchable.length) + ' 篇')
+      + (shown.length === scopeSize ? '' : '，共 ' + pack(scopeSize) + ' 篇')
       + (shown.length ? '，已全部显示' : '')
+    empty.textContent = showingFavorites && !scopeSize ? '收藏夹还没有帖子。' : '没有符合条件的帖子。'
     empty.hidden = shown.length !== 0
     more.hidden = true
     updateBulk()
@@ -843,6 +920,10 @@
     pick.checked = selected.has(key)
     pick.setAttribute('aria-label', '选择这篇帖子')
     choice.append(pick, document.createTextNode('选择'))
+    const actions = element('div', '', 'card-actions')
+    const favorite = element('button', showingFavorites ? '取消收藏' : '收藏', 'favorite')
+    favorite.type = 'button'
+    favorite.addEventListener('click', () => moveFavorite(post))
     const remove = element('button', '删除', 'danger')
     remove.type = 'button'
     pick.addEventListener('change', () => {
@@ -852,7 +933,8 @@
       updateBulk()
     })
     remove.addEventListener('click', () => deletePosts([post]))
-    bar.append(choice, remove)
+    actions.append(favorite, remove)
+    bar.append(choice, actions)
     body.append(bar)
     const sources = post.sources.map(source => source.site + ' #' + source.id).join(' / ')
     const places = placeList(post)
@@ -1095,6 +1177,8 @@
         searchable = searchable.filter(item => !drop.has(postKey(item.post)))
         for (const post of gone)
           selected.delete(postKey(post))
+        if ([...removed].some(key => favoriteKeys.has(key)))
+          updateFavorites(keys => { for (const key of removed) keys.delete(key) })
         refreshShown(false)
       }
       if (kept)
@@ -1254,8 +1338,17 @@
 
   function refreshShown(resetSelection) {
     const needle = search.value.trim().toLocaleLowerCase()
-    renderFilterValues()
-    shown = searchable.filter(({post, text}) => matchesFilter(post) && (!needle || text.includes(needle))).map(({post}) => post)
+    const items = []
+    let favoriteCount = 0
+    for (const item of searchable) {
+      const favorite = item.sourceKeys.some(key => favoriteKeys.has(key))
+      if (favorite) favoriteCount++
+      if (favorite === showingFavorites) items.push(item)
+    }
+    scopeSize = items.length
+    favoritesView.textContent = favoriteCount ? '收藏夹（' + pack(favoriteCount) + '）' : '收藏夹'
+    renderFilterValues(items)
+    shown = items.filter(({post, text}) => matchesFilter(post) && (!needle || text.includes(needle))).map(({post}) => post)
     rowHeight = []
     offsetsValid = false
     renderedKey = ''
@@ -1271,6 +1364,15 @@
     refreshShown(true)
   }
 
+  homeView.addEventListener('click', () => switchView(false))
+  favoritesView.addEventListener('click', () => switchView(true))
+  window.addEventListener('storage', (event) => {
+    if (event.key !== favoriteStorageKey && event.key !== null) return
+    const keys = readFavoriteKeys()
+    if (!keys || !favoriteNote.hidden) return
+    favoriteKeys = keys
+    refreshShown(false)
+  })
   search.addEventListener('input', filter)
   filterKind.addEventListener('change', () => {
     filterValue.value = ''
