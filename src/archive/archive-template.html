@@ -47,18 +47,22 @@
     overflow: hidden;
     padding-block: 0;
   }
-  .filters {
+  .archive-controls {
     flex: none;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(280px, .9fr);
-    gap: 14px;
-    margin: 0;
-    padding: 12px 0;
-    background: var(--paper);
+    gap: 4px;
+    padding: 8px 0 4px;
+    margin-bottom: 8px;
     border-bottom: 1px solid var(--line);
   }
+  .archive-toolbar {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) minmax(220px, .64fr);
+    align-items: center;
+    gap: 8px;
+  }
   label { display: grid; gap: 6px; color: var(--muted); font-size: .88rem; font-weight: 600; min-width: 0; }
-  .filter-fields { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; }
+  .filter-fields { display: grid; grid-template-columns: minmax(0, .7fr) minmax(0, 1fr); gap: 6px; }
   select:disabled { opacity: .52; }
   input, select, button {
     font: inherit;
@@ -71,14 +75,16 @@
   input, select { width: 100%; padding: 9px 11px; }
   input[type="checkbox"] { width: 1.05rem; min-width: 1.05rem; height: 1.05rem; min-height: 1.05rem; padding: 0; accent-color: var(--accent); }
   input::placeholder { color: var(--muted); opacity: 1; }
-  .bulk { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 10px; }
+  .archive-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; min-height: 30px; }
+  .bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .choice { display: flex; align-items: center; gap: 6px; width: auto; min-height: 42px; color: var(--ink); }
-  .bulk button, .archive-views button { padding: 8px 12px; }
-  .archive-toolbar { display: flex; flex: none; flex-wrap: wrap; align-items: center; column-gap: 14px; row-gap: 6px; margin: 10px 0; }
+  .bulk .choice { min-height: 30px; }
+  .bulk button { min-height: 30px; padding: 3px 8px; font-size: .88rem; }
   .archive-views, .card-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-  .archive-views button { min-height: 36px; white-space: nowrap; }
+  .archive-toolbar input, .archive-toolbar select, .archive-views button { min-height: 36px; padding: 5px 9px; }
+  .archive-toolbar input { min-width: 0; }
+  .archive-views button { white-space: nowrap; }
   .archive-views button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); font-weight: 650; }
-  .archive-toolbar .status { margin: 0; }
   .favorite-note { flex: none; margin: 0 0 10px; color: var(--muted); font-size: .88rem; }
   button.danger { color: var(--danger); }
   .card-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
@@ -86,7 +92,7 @@
   .card-actions button { min-height: 34px; padding: 4px 10px; white-space: nowrap; }
   .card-actions .favorite { color: var(--accent); }
   article[data-selected="true"] { box-shadow: inset 0 0 0 2px var(--accent); }
-  .status { flex: none; color: var(--muted); margin: 12px 0; font-size: .92rem; }
+  .status { flex: none; color: var(--muted); margin: 0; font-size: .88rem; }
   .feed { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; overflow-anchor: none; padding-bottom: 32px; }
   .posts { position: relative; }
   #post-window {
@@ -250,19 +256,22 @@
   }
   @media (max-width: 560px) {
     .container { padding-inline: 16px; }
-    .filters, #post-window, .filter-fields { grid-template-columns: minmax(0, 1fr); }
-    .filters { gap: 9px; }
+    #post-window { grid-template-columns: minmax(0, 1fr); }
+    .archive-toolbar { grid-template-columns: auto minmax(0, 1fr); gap: 6px; }
+    .filter-fields { grid-column: 1 / -1; }
   }
 </style>
 <main class="container" id="main">
-  <div class="filters">
-    <label for="search">搜索帖子
-      <input type="search" id="search" placeholder="称呼、正文、圈子或帖子 ID" autocomplete="off">
-    </label>
-    <label>自定义过滤
-      <span class="filter-fields">
+  <div class="archive-controls">
+    <div class="archive-toolbar">
+      <nav class="archive-views" aria-label="归档视图">
+        <button type="button" id="home-view" aria-pressed="true">首页</button>
+        <button type="button" id="favorites-view" aria-pressed="false">收藏夹</button>
+      </nav>
+      <input type="search" id="search" aria-label="搜索帖子" placeholder="搜索称呼、正文、圈子或 ID" autocomplete="off">
+      <div class="filter-fields" role="group" aria-label="自定义过滤">
         <select id="filter-kind" aria-label="过滤类型">
-          <option value="">全部</option>
+          <option value="">筛选类型</option>
           <option value="site">站点</option>
           <option value="place">地址</option>
           <option value="phone">手机号区域</option>
@@ -279,23 +288,18 @@
         <select id="filter-value" aria-label="过滤值" disabled>
           <option value="">全部</option>
         </select>
-      </span>
-    </label>
-  </div>
-  <div class="archive-toolbar">
-    <nav class="archive-views" aria-label="归档视图">
-      <button type="button" id="home-view" aria-pressed="true">首页</button>
-      <button type="button" id="favorites-view" aria-pressed="false">收藏夹</button>
-    </nav>
-    <p class="status" id="status" role="status"></p>
+      </div>
+    </div>
+    <div class="archive-summary">
+      <p class="status" id="status" role="status"></p>
+      <div class="bulk">
+        <label class="choice" for="page-all"><input type="checkbox" id="page-all">全选筛选结果</label>
+        <button type="button" id="clear-selected" hidden disabled>取消选择</button>
+        <button type="button" id="delete-selected" class="danger" title="快捷键 Delete" hidden disabled>删除所选</button>
+      </div>
+    </div>
   </div>
   <p class="favorite-note" id="favorite-note" role="status" hidden>当前浏览器无法保存收藏，本页刷新后可能丢失。</p>
-  <div class="bulk">
-    <label class="choice" for="page-all"><input type="checkbox" id="page-all">全选已显示</label>
-    <button type="button" id="select-filtered">全选筛选结果</button>
-    <button type="button" id="clear-selected">取消选择</button>
-    <button type="button" id="delete-selected" class="danger" title="快捷键 Delete" disabled>删除所选</button>
-  </div>
   <div class="feed" id="feed">
     <p class="empty" id="empty" hidden>没有符合条件的帖子。</p>
     <section class="posts" id="posts" aria-label="帖子"></section>
@@ -341,7 +345,6 @@
   const empty = document.querySelector('#empty')
   const more = document.querySelector('#more')
   const pageAll = document.querySelector('#page-all')
-  const selectFiltered = document.querySelector('#select-filtered')
   const clearSelected = document.querySelector('#clear-selected')
   const deleteSelected = document.querySelector('#delete-selected')
   const busy = document.querySelector('#busy')
@@ -874,19 +877,20 @@
 
   function updateBulk() {
     const count = selectedInView().length
+    const hasSelection = count > 0
     pageAll.checked = shown.length > 0 && count === shown.length
     pageAll.indeterminate = count > 0 && count < shown.length
     pageAll.disabled = shown.length === 0
-    deleteSelected.disabled = count === 0
-    deleteSelected.textContent = count ? '删除所选（' + pack(count) + '）' : '删除所选'
-    clearSelected.disabled = count === 0
-    selectFiltered.disabled = shown.length === 0 || count === shown.length
+    deleteSelected.hidden = !hasSelection
+    deleteSelected.disabled = !hasSelection
+    deleteSelected.textContent = hasSelection ? '删除所选（' + pack(count) + '）' : '删除所选'
+    clearSelected.hidden = !hasSelection
+    clearSelected.disabled = !hasSelection
   }
 
   function updateStatus() {
-    status.textContent = '筛选 ' + pack(shown.length) + ' 篇'
+    status.textContent = pack(shown.length) + ' 篇'
       + (shown.length === scopeSize ? '' : '，共 ' + pack(scopeSize) + ' 篇')
-      + (shown.length ? '，已全部显示' : '')
     empty.textContent = showingFavorites && !scopeSize ? '收藏夹还没有帖子。' : '没有符合条件的帖子。'
     empty.hidden = shown.length !== 0
     more.hidden = true
@@ -1386,13 +1390,10 @@
     }
     syncSelection()
   })
-  selectFiltered.addEventListener('click', () => {
-    for (const post of shown) selected.add(postKey(post))
-    syncSelection()
-  })
   clearSelected.addEventListener('click', () => {
     selected.clear()
     syncSelection()
+    pageAll.focus({ preventScroll: true })
   })
   deleteSelected.addEventListener('click', () => deletePosts(selectedInView()))
   document.addEventListener('keydown', (event) => {
