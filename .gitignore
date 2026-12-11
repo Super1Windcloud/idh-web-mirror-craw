@@ -9,3 +9,4 @@ data-firecrawl
 *.log
 .DS_Store
 authenticated_macos/
+.fast
