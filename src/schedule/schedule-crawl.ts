@@ -101,6 +101,11 @@ export function scheduledRefreshArgs(root: string): string[] {
   return [path.join(root, 'src', 'auth', 'refresh-tokens.ts'), '--once', '--lead-minutes', String(SCHEDULE_TOKEN_LEAD_MINUTES)]
 }
 
+export function scheduledCrawlArgs(root: string, parallelSites: boolean): string[] {
+  return [path.join(root, 'src', 'cli.ts'), '--incremental', '--out', 'data',
+    ...(parallelSites ? ['--parallel-sites'] : []), '--adaptive-topic-pages']
+}
+
 /** 计划任务继承到的环境可能带旧 token。删掉后，子进程从刚写回的 .env 重新加载。 */
 export function envForCrawl(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const copy: NodeJS.ProcessEnv = { ...env }
@@ -163,7 +168,7 @@ async function installTask(clock: DailyClock): Promise<void> {
   const starts = twiceDailyRuns(new Date(), clock)
   const next = await registerDailyTask({
     taskName: CRAWL_TASK_NAME,
-    description: '每隔 12 小时执行增量归档，等同 just crawl-incremental',
+    description: '每隔 12 小时执行增量归档，并按话题覆盖情况减少重复分页',
     root,
     entryScript: path.join(root, 'src', 'schedule-crawl.ts'),
     boundaries: starts.map(taskBoundary),
@@ -280,10 +285,8 @@ async function runCrawl(parallelSites: boolean): Promise<number> {
       code = refreshCode
       return code
     }
-    const crawlArgs = [path.join(root, 'src', 'cli.ts'), '--incremental', '--out', 'data']
-    if (parallelSites)
-      crawlArgs.push('--parallel-sites')
-    writeLine(`[${new Date().toISOString()}] 开始 just crawl-incremental${parallelSites ? ' --parallel-sites' : ''}`)
+    const crawlArgs = scheduledCrawlArgs(root, parallelSites)
+    writeLine(`[${new Date().toISOString()}] 开始 just crawl-incremental ${crawlArgs.slice(4).join(' ')}`)
     const crawl = spawn(process.execPath, crawlArgs, {
       cwd: root,
       env: envForCrawl(),

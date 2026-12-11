@@ -3,7 +3,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
-import { crawlPostArchive, deleteArchivePosts, publishIncrementalArchive, recoverArchiveDeletion } from '../src/archive/archive.ts'
+import { crawlPostArchive, deleteArchivePosts, publishIncrementalArchive, rebuildArchiveIndex, recoverArchiveDeletion } from '../src/archive/archive.ts'
 import { pinArchiveRoot } from '../src/incremental/incremental.ts'
 import { crawlAndPublish } from '../src/incremental/incremental-run.ts'
 import { ARCHIVE_LOCK_FILE, withArchiveLock } from '../src/archive/archive-lock.ts'
@@ -114,6 +114,116 @@ test('site timing separates request attempts, retry waits and media skips', asyn
   const [next] = await crawlSites([host], options)
   expect(next!.media.skipped).toBe(1)
   expect(next!.performance!.requests.media).toBeUndefined()
+})
+
+test('scheduled topic scans shorten one run and then recover newly visible deep posts', async () => {
+  const options = { ...await fixture(), adaptiveTopicPages: true, maxListPages: 8 }
+  const other = { id: 8, title: 'topic-only', content: 'always scanned', media: [] }
+  const deep = { id: 9, title: 'new deep post', content: 'found on the next full scan', media: [] }
+  let live = post
+  let includeDeep = false
+  const fallback = mockSite(page => Response.json({ code: 0, result: { data: page === 1 ? [live] : [] } })).getMockImplementation()!
+  vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
+    const url = new URL(input)
+    if (url.pathname === '/api/app/topic/hot')
+      return Response.json({ code: 0, result: [{ id: 1 }, { id: 2 }] })
+    if (url.pathname === '/api/app/post/detail') {
+      const id = Number(url.searchParams.get('id'))
+      return Response.json({ code: 0, result: [live, other, deep].find(row => row.id === id) })
+    }
+    if (url.pathname === '/api/app/post/getListByTopicId') {
+      const { topicId, page } = JSON.parse(String(init?.body)) as { topicId: number; page: number }
+      const row = page === 4 && topicId === 2 ? other : page === 4 && includeDeep ? deep : live
+      return Response.json({ code: 0, result: {
+        current_page: page, last_page: 4, per_page: 16, total: 64, data: page <= 4 ? [{ id: row.id }] : [],
+      } })
+    }
+    return fallback(input)
+  })
+
+  const [first] = await crawlAndPublish([host], options)
+  expect(first!.topicPagination).toMatchObject([
+    { topicId: 1, mode: 'full', pages: 6, topicOnlyIds: 0, baseline: { pagination: '4:16:64' } },
+    { topicId: 2, mode: 'full', pages: 6, topicOnlyIds: 1 },
+  ])
+  live = { ...post, content: 'new version still found in the main list' }
+  includeDeep = true
+  const [second] = await crawlAndPublish([host], options)
+  expect(second!.topicPagination).toMatchObject([
+    { topicId: 1, mode: 'prefix', pages: 3 },
+    { topicId: 2, mode: 'full', pages: 6 },
+  ])
+  expect(second!.performance!.requests.mainList!.attempts).toBe(first!.performance!.requests.mainList!.attempts)
+  expect(second!.performance!.requests.topicPosts!.attempts).toBe(9)
+  expect(second!.newVersions).toBe(1)
+
+  const [third] = await crawlAndPublish([host], options)
+  expect(third!.topicPagination?.[0]).toMatchObject({ mode: 'full', pages: 6, topicOnlyIds: 1 })
+  expect(third!.fetchedThisRun).toBe(1)
+  const merged = await fs.readFile(path.join(await pinArchiveRoot(options.outDir), 'posts-merged.jsonl'), 'utf8')
+  expect(merged).toContain(deep.content)
+})
+
+test.each(['metadata', 'expired', 'error'])('topic pagination performs a full scan after %s changes', async reason => {
+  const options = { ...await fixture(), adaptiveTopicPages: true, maxListPages: 8 }
+  let first = true
+  const fallback = mockSite().getMockImplementation()!
+  vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
+    const url = new URL(input)
+    if (url.pathname === '/api/app/topic/hot')
+      return Response.json({ code: 0, result: [{ id: 1 }] })
+    if (url.pathname === '/api/app/post/getListByTopicId') {
+      const { page } = JSON.parse(String(init?.body)) as { page: number }
+      if (!first && reason === 'error' && page === 2)
+        return Response.json({ code: 503, result: { data: [] } })
+      return Response.json({ code: 0, result: {
+        current_page: page, last_page: 4, per_page: 16, total: !first && reason === 'metadata' ? 65 : 64,
+        data: page <= 4 ? [{ id: post.id }] : [],
+      } })
+    }
+    return fallback(input)
+  })
+  await crawlAndPublish([host], options)
+  first = false
+  if (reason === 'expired') {
+    const file = path.join(options.outDir, 'summary.json')
+    const summary = JSON.parse(await fs.readFile(file, 'utf8'))
+    summary.sites[0].topicPagination[0].baseline.fullAt = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString()
+    await fs.writeFile(file, JSON.stringify(summary))
+  }
+  const [report] = await crawlAndPublish([host], options)
+  expect(report!.topicPagination?.[0]).toMatchObject({ mode: reason === 'error' ? 'incomplete' : 'full', pages: 6 })
+  if (reason === 'error') {
+    expect(report!.topicPagination?.[0]?.baseline).toBeUndefined()
+    expect(report!.failures).toContainEqual(expect.objectContaining({ kind: 'topic-posts', id: '1:2' }))
+  }
+})
+
+test('archive index rebuild shares detail reads while keeping same-ID versions separate', async () => {
+  const { outDir } = await fixture()
+  const previous = { id: post.id, content: 'old archive text', topicInfo: { topicName: 'old topic' }, video: [] }
+  const next = { id: post.id, content: 'separate newer archive text', topicInfo: { topicName: 'new topic' }, video: ['new.mp4'] }
+  const oldKey = contentKey(previous)
+  const newKey = contentKey(next)
+  const detail = path.join(outDir, host, 'api', 'posts')
+  await fs.mkdir(detail, { recursive: true })
+  await fs.writeFile(path.join(detail, `post_${post.id}.json`), JSON.stringify({ code: 0, result: previous }))
+  await fs.writeFile(path.join(detail, `post_${post.id}_${newKey}.json`), JSON.stringify({ code: 0, result: next }))
+  const row = { site: host, id: post.id, createTime: '2026-12-11', title: post.title, images: [] }
+  const merged = path.join(outDir, 'posts-merged.jsonl')
+  await fs.writeFile(merged, [
+    { ...row, content: previous.content },
+    { ...row, content: previous.content, contentKey: oldKey },
+    { ...row, content: next.content, contentKey: newKey },
+  ].map(value => JSON.stringify(value)).join('\n') + '\n')
+
+  const read = vi.spyOn(fs, 'readFile')
+  expect(await rebuildArchiveIndex(outDir)).toBe(2)
+  const reads = read.mock.calls.map(([file]) => String(file)).filter(file => file.startsWith(detail)).map(file => path.basename(file))
+  expect(reads.sort()).toEqual([`post_${post.id}.json`, `post_${post.id}_${oldKey}.json`, `post_${post.id}_${newKey}.json`].sort())
+  const rebuilt = (await fs.readFile(merged, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+  expect(rebuilt.find(row => row.content === previous.content)).toMatchObject({ places: ['old topic'], sources: [{ contentKey: oldKey }] })
+  expect(rebuilt.find(row => row.content === next.content)).toMatchObject({ places: ['new topic'], sources: [{ contentKey: newKey }], video: true })
 })
 
 test('parallel staging waits for both sites and records a partial run after a failed scan', async () => {

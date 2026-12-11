@@ -13,6 +13,7 @@ export interface CrawlOptions extends RequestOptions {
   archiveRoot?: string
   stageDir?: string
   parallelSites?: boolean
+  adaptiveTopicPages?: boolean
   refresh: boolean
   downloadMedia: boolean
   includeVideo: boolean
@@ -27,6 +28,22 @@ export interface CrawlOptions extends RequestOptions {
 
 type CrawlPhase = 'localRead' | 'discovery' | 'postSelection' | 'detailsAndComments' | 'media' | 'localWrite'
 
+interface TopicScanBaseline {
+  fullAt: string
+  pagination: string
+}
+
+interface TopicScanReport {
+  topicId: number
+  mode: 'full' | 'prefix' | 'incomplete'
+  pages: number
+  topicOnlyIds: number
+  baseline?: TopicScanBaseline
+}
+
+const TOPIC_PREFIX_PAGES = 3
+const TOPIC_FULL_SCAN_INTERVAL_MS = 24 * 60 * 60 * 1000
+
 export interface SiteReport {
   site: string
   startedAt: string
@@ -39,6 +56,7 @@ export interface SiteReport {
   newVersions: number
   comments: number
   users: number
+  topicPagination?: TopicScanReport[]
   performance?: {
     phaseWallMs: Record<CrawlPhase, number>
     requests: ReturnType<NativeCrawler['requestMetrics']>
@@ -117,6 +135,16 @@ interface Paged<T> {
   last_page?: number
   per_page?: number
   current_page?: number
+}
+
+function validPagedResponse<T>(response: ApiResponse<Paged<T>>): boolean {
+  return String(response?.code) === '0' && Array.isArray(response.result?.data)
+}
+
+function topicPaginationKey(page: Paged<unknown>): string | undefined {
+  const indicators = [page.last_page, page.per_page, page.total]
+  if (indicators.every(value => Number.isSafeInteger(value) && value! >= 0) && page.per_page! > 0)
+    return indicators.join(':')
 }
 
 interface CommentRecord {
@@ -290,6 +318,10 @@ export class SiteCrawler {
     return this.opts.stageDir ? path.join(this.opts.stageDir, this.host, path.relative(this.baseDir, file)) : file
   }
 
+  private get adaptiveTopicPages(): boolean {
+    return Boolean(this.opts.adaptiveTopicPages && this.opts.incremental && this.opts.stageDir && this.opts.maxPosts === 0)
+  }
+
   async run(): Promise<SiteReport> {
     const startedAt = new Date().toISOString()
     let phaseStartedAt = performance.now()
@@ -307,8 +339,8 @@ export class SiteCrawler {
     const localRead = endPhase()
 
     await this.fetchStaticInfo()
-    await this.fetchTopics(!this.opts.incremental)
-    await this.enumeratePostIds()
+    const topicDirectoryComplete = await this.fetchTopics(!this.opts.incremental)
+    const topicPagination = await this.enumeratePostIds(topicDirectoryComplete)
     if (!this.opts.incremental)
       await this.crawlVideoList()
     const discovery = endPhase()
@@ -384,6 +416,7 @@ export class SiteCrawler {
       newVersions: this.stats.newVersions,
       comments: this.commentIdsDone.size,
       users: this.users.size,
+      topicPagination,
       performance: {
         phaseWallMs: { localRead, discovery, postSelection, detailsAndComments, media, localWrite },
         requests: this.http.requestMetrics(),
@@ -660,7 +693,11 @@ export class SiteCrawler {
         continue
       try {
         const discover = this.opts.incremental && (file === 'topic_classList.json' || file === 'topic_hot.json')
-        const data = await this.cachedJson(path.join(this.apiDir, file), load, this.opts.refresh, discover)
+        const valid = this.adaptiveTopicPages && discover ? (data: unknown) => {
+          const response = data as ApiResponse<unknown>
+          return String(response?.code) === '0' && Array.isArray(response.result)
+        } : undefined
+        const data = await this.cachedJson(path.join(this.apiDir, file), load, this.opts.refresh, discover, valid)
         if (file === 'topic_hot.json')
           this.topicHotCache = data as ApiResponse<TopicRecord[]>
         if (file === 'topic_classList.json')
@@ -672,10 +709,11 @@ export class SiteCrawler {
     }
   }
 
-  private async fetchTopics(includeDetails = true): Promise<void> {
+  private async fetchTopics(includeDetails = true): Promise<boolean> {
     const hot = this.topicHotCache ?? await this.safeJson<ApiResponse<TopicRecord[]>>(path.join(this.apiDir, 'topic_hot.json'))
     const classList = this.topicClassCache ?? await this.safeJson<ApiResponse<Array<{ cateId: number; cateName: string }>>>(path.join(this.apiDir, 'topic_classList.json'))
     const byId = new Map<number, TopicRecord>()
+    let complete = true
     for (const topic of hot?.result ?? []) {
       if (typeof topic.id === 'number')
         byId.set(topic.id, topic)
@@ -686,7 +724,8 @@ export class SiteCrawler {
       for (let page = 1; page <= this.opts.maxListPages; page++) {
         try {
           const res = await this.cachedJson<ApiResponse<Paged<TopicRecord>>>(path.join(this.apiDir, `topic_list_cate_${cate.cateId}_p${page}.json`), () =>
-            this.http.getJson('topic/list', { page, classId: cate.cateId }), this.opts.refresh, this.opts.incremental)
+            this.http.getJson('topic/list', { page, classId: cate.cateId }), this.opts.refresh, this.opts.incremental,
+          this.adaptiveTopicPages ? validPagedResponse : undefined)
           const data = res.result?.data ?? []
           for (const topic of data) {
             if (typeof topic.id === 'number')
@@ -702,11 +741,14 @@ export class SiteCrawler {
           }
         }
         catch (error) {
+          empty = 0
           errors = this.notePageFailure('topic-list', `${cate.cateId}:${page}`, error, errors)
           if (errors >= SiteCrawler.pageErrorLimit)
             break
         }
       }
+      if (empty < 2)
+        complete = false
     }
     this.topics = [...byId.values()]
     for (const topic of includeDetails ? this.topics : []) {
@@ -721,9 +763,84 @@ export class SiteCrawler {
       }
     }
     this.log(`[${this.host}] topics: ${this.topics.length}`)
+    return complete
   }
 
-  private async enumeratePostIds(): Promise<void> {
+  private async previousTopicBaselines(): Promise<Map<number, TopicScanBaseline>> {
+    const summary = await this.safeJson<{ status?: string; sites?: SiteReport[] }>(path.join(this.opts.outDir, 'summary.json'))
+    const baselines = new Map<number, TopicScanBaseline>()
+    if ((summary?.status !== 'published' && summary?.status !== 'unchanged') || !Array.isArray(summary.sites))
+      return baselines
+    const reports = summary.sites.find(site => site?.site === this.host)?.topicPagination
+    if (!Array.isArray(reports)) return baselines
+    const now = Date.now()
+    for (const report of reports) {
+      // A shortened scan cannot qualify the next run. Scheduled scans alternate at most once.
+      if (report?.mode !== 'full' || !Number.isSafeInteger(report.topicId)
+        || typeof report.baseline?.fullAt !== 'string' || typeof report.baseline.pagination !== 'string')
+        continue
+      const age = now - Date.parse(report.baseline.fullAt)
+      if (age >= 0 && age < TOPIC_FULL_SCAN_INTERVAL_MS)
+        baselines.set(report.topicId, report.baseline)
+    }
+    return baselines
+  }
+
+  private async scanTopicPosts(topicId: number, track: boolean, previous?: TopicScanBaseline): Promise<TopicScanReport> {
+    const topicOnly = new Set<number>()
+    let empty = 0
+    let errors = 0
+    let hadErrors = false
+    let pages = 0
+    let pagination: string | undefined
+    for (let page = 1; page <= this.opts.maxListPages; page++) {
+      pages++
+      const file = path.join(this.apiDir, `list_topic_${topicId}_p${page}.json`)
+      let res: ApiResponse<Paged<{ id: number }>>
+      try {
+        res = await this.cachedJson(file, () => this.http.postJson('post/getListByTopicId', {
+          topicId,
+          page,
+          size: 16,
+        }), this.opts.refresh, this.opts.incremental, this.adaptiveTopicPages ? validPagedResponse : undefined)
+      }
+      catch (error) {
+        empty = 0
+        hadErrors = true
+        errors = this.notePageFailure('topic-posts', `${topicId}:${page}`, error, errors)
+        if (errors >= SiteCrawler.pageErrorLimit)
+          break
+        continue
+      }
+      errors = 0
+      const data = res.result?.data ?? []
+      if (track && page === 1 && res.result)
+        pagination = topicPaginationKey(res.result)
+      const currentPage = res.result?.current_page
+      if (track && currentPage !== undefined && Number(currentPage) !== page)
+        hadErrors = true
+      for (const post of data) {
+        if (typeof post?.id !== 'number') {
+          if (track) hadErrors = true
+          continue
+        }
+        this.postIds.add(post.id)
+        if (track && !this.listedPosts.has(post.id))
+          topicOnly.add(post.id)
+      }
+      empty = data.length ? 0 : empty + 1
+      if (empty >= 2) break
+      if (page === TOPIC_PREFIX_PAGES && previous && pagination === previous.pagination && !topicOnly.size && !hadErrors)
+        return { topicId, pages, mode: 'prefix', topicOnlyIds: 0 }
+    }
+    const complete = empty >= 2 && !hadErrors
+    const baseline = track && complete && pages > TOPIC_PREFIX_PAGES && !topicOnly.size && pagination
+      ? { fullAt: new Date().toISOString(), pagination }
+      : undefined
+    return { topicId, pages, mode: complete ? 'full' : 'incomplete', topicOnlyIds: topicOnly.size, baseline }
+  }
+
+  private async enumeratePostIds(topicDirectoryComplete = false): Promise<TopicScanReport[] | undefined> {
     const add = (post: { id: number }) => {
       if (typeof post.id === 'number')
         this.postIds.add(post.id)
@@ -764,36 +881,16 @@ export class SiteCrawler {
         this.log(`[${this.host}] list pages scanned: ${page}, ids: ${this.postIds.size}`)
     }
 
+    const trackTopics = this.adaptiveTopicPages
+    const canReuseBaseline = trackTopics && topicDirectoryComplete && emptyStreak >= 2 && this.failures.length === 0
+    const baselines = canReuseBaseline ? await this.previousTopicBaselines() : undefined
+    const topicPagination: TopicScanReport[] = []
     for (const topic of this.topics) {
-      let empty = 0
-      let errors = 0
-      for (let page = 1; page <= this.opts.maxListPages; page++) {
-        const file = path.join(this.apiDir, `list_topic_${topic.id}_p${page}.json`)
-        let res: ApiResponse<Paged<{ id: number }>>
-        try {
-          res = await this.cachedJson(file, () => this.http.postJson('post/getListByTopicId', {
-            topicId: topic.id,
-            page,
-            size: 16,
-          }), this.opts.refresh, this.opts.incremental)
-        }
-        catch (error) {
-          errors = this.notePageFailure('topic-posts', `${topic.id}:${page}`, error, errors)
-          if (errors >= SiteCrawler.pageErrorLimit)
-            break
-          continue
-        }
-        errors = 0
-        const data = res.result?.data ?? []
-        for (const post of data)
-          add(post)
-        if (data.length === 0) {
-          if (++empty >= 2)
-            break
-        }
-        else {
-          empty = 0
-        }
+      const scan = await this.scanTopicPosts(topic.id, trackTopics, baselines?.get(topic.id))
+      if (trackTopics) {
+        if (!canReuseBaseline) delete scan.baseline
+        topicPagination.push(scan)
+        this.log(`[${this.host}] topic ${topic.id} pagination: ${scan.mode}, pages=${scan.pages}, topic-only IDs=${scan.topicOnlyIds}`)
       }
       this.log(`[${this.host}] topic ${topic.id} scanned, ids: ${this.postIds.size}`)
     }
@@ -807,6 +904,7 @@ export class SiteCrawler {
     catch (error) {
       this.recordFailure('hot-post', 1, error)
     }
+    return trackTopics ? topicPagination : undefined
   }
 
   private async crawlVideoList(): Promise<void> {

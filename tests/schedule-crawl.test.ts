@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { tokenNeedsRefresh } from '../src/auth/refresh-tokens.ts'
-import { envForCrawl, firstDailyRun, formatShanghai, mergeMissingPath, nextDailyRun, parseScheduleArgs, pathListFromProfile, SCHEDULE_TOKEN_LEAD_MINUTES, scheduledRefreshArgs, taskBoundary, twiceDailyRuns } from '../src/schedule/schedule-crawl.ts'
+import { envForCrawl, firstDailyRun, formatShanghai, mergeMissingPath, nextDailyRun, parseScheduleArgs, pathListFromProfile, SCHEDULE_TOKEN_LEAD_MINUTES, scheduledCrawlArgs, scheduledRefreshArgs, taskBoundary, twiceDailyRuns } from '../src/schedule/schedule-crawl.ts'
 
 test('first daily crawl is 09:00 Shanghai on the next calendar day', () => {
   const start = firstDailyRun(new Date('2026-12-10T00:09:24+08:00'), { hour: 9, minute: 0 })
@@ -66,4 +66,9 @@ test('manual scheduler runs can opt in to parallel sites', () => {
   expect(parseScheduleArgs(['--run']).parallelSites).toBe(false)
   expect(parseScheduleArgs(['--run', '--parallel-sites']).parallelSites).toBe(true)
   expect(() => parseScheduleArgs(['--show', '--parallel-sites'])).toThrow('--parallel-sites')
+})
+
+test('the scheduled crawl enables adaptive topic pages in either site mode', () => {
+  expect(scheduledCrawlArgs('A:/repo', false).slice(1)).toEqual(['--incremental', '--out', 'data', '--adaptive-topic-pages'])
+  expect(scheduledCrawlArgs('A:/repo', true).slice(1)).toEqual(['--incremental', '--out', 'data', '--parallel-sites', '--adaptive-topic-pages'])
 })

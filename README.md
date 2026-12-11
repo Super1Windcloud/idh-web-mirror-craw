@@ -90,6 +90,8 @@ npm run crawl:incremental
 
 每次增量运行的结果写入 `runs/<runId>.json`，`summary.json` 指向最近一次结果（保存同一份 JSON）。`fetchedThisRun` 为本轮完成抓取的帖子数，`newVersions` 为本轮新写入的同编号变更版本数，`media.downloaded` 为本轮下载数。`status` 和 `publication` 记录执行与发布结果。删除中断时，后续删除、发布或定时核对会继续处理归档中的待清理记录。
 
+定时增量保持主列表全扫。某话题上次完整扫描无独有 ID，且距今不足 24 小时、分页信息相同、本轮前三页仍与主列表重合时，本轮只扫描该话题前三页。下一轮重新完整扫描该话题，补查本轮未访问的深页。缺少基线、元数据变化或扫描异常时继续完整扫描。每站运行报告的 `topicPagination` 记录模式、实际页数和发现的独有 ID 数。手动 `just crawl-incremental` 默认完整扫描话题，也可传 `--adaptive-topic-pages` 试用定时策略。
+
 ### 帖子图文合并
 
 ```bash

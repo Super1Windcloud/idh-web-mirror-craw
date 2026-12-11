@@ -51,7 +51,25 @@ async function crawlSite(site: string, options: CrawlOptions): Promise<PostImage
 }
 
 async function buildArchivePosts(posts: ArchiveInput[], outDir: string): Promise<ArchivePost[]> {
-  const signatures = await Promise.all(posts.map(post => postMatchSignature(outDir, post)))
+  const detailReads = new Map<string, ReturnType<typeof readDetailResult>>()
+  const readDetail = (file: string) => {
+    let result = detailReads.get(file)
+    if (!result) {
+      result = readDetailResult(file)
+      detailReads.set(file, result)
+    }
+    return result
+  }
+  const metadata = new Map(await Promise.all(posts.map(async post => {
+    const result = await versionResult(outDir, post, readDetail)
+    return [post, {
+      signature: result ? groupMatchSignature(result) : `missing\0${post.site}\0${post.id}`,
+      sourceKey: post.contentKey ?? (result ? contentKey(result) : undefined),
+      ...archiveFields(post, result),
+    }] as const
+  })))
+  detailReads.clear()
+  const signatures = posts.map(post => metadata.get(post)!.signature)
   const groups = groupIndexes(posts.map(post => post.content), undefined, signatures).map(indexes => orderByPreferredSite(indexes.map(index => posts[index]!), comparePostImages))
 
   const hashes = new Map<string, string>()
@@ -106,7 +124,7 @@ async function buildArchivePosts(posts: ArchiveInput[], outDir: string): Promise
     const seenPlaces = new Set<string>()
     let video = false
     for (const post of group) {
-      const fields = await archiveFields(outDir, post)
+      const fields = metadata.get(post)!
       if (fields.video || post.video)
         video = true
       for (const tag of fields.tags) {
@@ -125,7 +143,7 @@ async function buildArchivePosts(posts: ArchiveInput[], outDir: string): Promise
     const sources: ArchivePost['sources'] = []
     const seenSources = new Set<string>()
     for (const post of group) {
-      const key = post.contentKey ?? await sourceContentKey(outDir, post)
+      const key = metadata.get(post)!.sourceKey
       const listed = post.sources?.length
         ? post.sources
         : [key ? { site: post.site, id: post.id, contentKey: key } : { site: post.site, id: post.id }]
@@ -157,11 +175,6 @@ function detailHasVideo(value: unknown): boolean {
   return Array.isArray(value) && value.some(item => typeof item === 'string' && item.trim() !== '')
 }
 
-async function postMatchSignature(outDir: string, post: PostImageRecord): Promise<string> {
-  const result = await versionResult(outDir, post)
-  return result ? groupMatchSignature(result) : `missing\0${post.site}\0${post.id}`
-}
-
 async function sourceContentKey(outDir: string, post: Pick<PostImageRecord, 'site' | 'id'>): Promise<string | undefined> {
   const result = await readDetailResult(path.join(outDir, post.site, 'api', 'posts', `post_${post.id}.json`))
   return result ? contentKey(result) : undefined
@@ -176,13 +189,13 @@ async function readDetailResult(file: string): Promise<Record<string, unknown> |
   }
 }
 
-async function versionResult(outDir: string, post: PostImageRecord): Promise<Record<string, unknown> | null> {
+async function versionResult(outDir: string, post: PostImageRecord, readDetail: typeof readDetailResult): Promise<Record<string, unknown> | null> {
   const dir = path.join(outDir, post.site, 'api', 'posts')
   const names = post.contentKey
     ? [`post_${post.id}_${post.contentKey}.json`, `post_${post.id}.json`]
     : [`post_${post.id}.json`]
   for (const name of names) {
-    const result = await readDetailResult(path.join(dir, name))
+    const result = await readDetail(path.join(dir, name))
     if (!result)
       continue
     if (post.contentKey && contentKey(result) !== post.contentKey)
@@ -192,9 +205,8 @@ async function versionResult(outDir: string, post: PostImageRecord): Promise<Rec
   return null
 }
 
-async function archiveFields(outDir: string, post: PostImageRecord): Promise<{ tags: string[], places: string[], video: boolean }> {
+function archiveFields(post: PostImageRecord, result: Record<string, unknown> | null): { tags: string[], places: string[], video: boolean } {
   const stored = (post.tags ?? []).map(tag => tag.trim()).filter(Boolean)
-  const result = await versionResult(outDir, post)
   if (!result)
     return { tags: stored, places: [], video: false }
   const topic = result.topicInfo
