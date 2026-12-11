@@ -1,4 +1,4 @@
-import { NativeCrawler, type RequestOptions } from './native-crawler.ts'
+import { NativeCrawler, type RequestMetrics, type RequestOptions } from './native-crawler.ts'
 
 const FIRECRAWL_SCRAPE_URL = 'https://api.firecrawl.dev/v2/scrape'
 
@@ -20,8 +20,8 @@ export class FirecrawlCrawler extends NativeCrawler {
     this.apiKey = apiKey
   }
 
-  protected override async getJsonText(url: URL): Promise<string> {
-    const res = await this.fetchWithRetry(FIRECRAWL_SCRAPE_URL, {
+  protected override async getJsonText(url: URL, metrics: RequestMetrics): Promise<string> {
+    const res = await this.fetchWithRetry(FIRECRAWL_SCRAPE_URL, metrics, {
       method: 'POST',
       redirect: 'error',
       headers: {

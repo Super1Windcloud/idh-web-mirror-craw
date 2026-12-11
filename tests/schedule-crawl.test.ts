@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { tokenNeedsRefresh } from '../src/auth/refresh-tokens.ts'
-import { envForCrawl, firstDailyRun, formatShanghai, mergeMissingPath, nextDailyRun, pathListFromProfile, SCHEDULE_TOKEN_LEAD_MINUTES, scheduledRefreshArgs, taskBoundary, twiceDailyRuns } from '../src/schedule/schedule-crawl.ts'
+import { envForCrawl, firstDailyRun, formatShanghai, mergeMissingPath, nextDailyRun, parseScheduleArgs, pathListFromProfile, SCHEDULE_TOKEN_LEAD_MINUTES, scheduledRefreshArgs, taskBoundary, twiceDailyRuns } from '../src/schedule/schedule-crawl.ts'
 
 test('first daily crawl is 09:00 Shanghai on the next calendar day', () => {
   const start = firstDailyRun(new Date('2026-12-10T00:09:24+08:00'), { hour: 9, minute: 0 })
@@ -60,4 +60,10 @@ test('crawl env drops site tokens and profile PATH entries are prepended once', 
 test('custom schedule wraps past midnight and preserves minutes', () => {
   const runs = twiceDailyRuns(new Date('2026-12-10T18:00:00+08:00'), { hour: 20, minute: 15 })
   expect(runs.map(formatShanghai)).toEqual(['2026-12-10 20:15', '2026-12-11 08:15'])
+})
+
+test('manual scheduler runs can opt in to parallel sites', () => {
+  expect(parseScheduleArgs(['--run']).parallelSites).toBe(false)
+  expect(parseScheduleArgs(['--run', '--parallel-sites']).parallelSites).toBe(true)
+  expect(() => parseScheduleArgs(['--show', '--parallel-sites'])).toThrow('--parallel-sites')
 })

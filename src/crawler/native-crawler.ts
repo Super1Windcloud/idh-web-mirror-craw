@@ -9,6 +9,32 @@ export interface RequestOptions {
   retries: number
 }
 
+export type RequestGroup = 'mainList' | 'topicDirectory' | 'topicPosts' | 'postDetail' | 'comments' | 'media' | 'otherApi'
+
+export interface RequestMetrics {
+  operations: number
+  attempts: number
+  retries: number
+  operationMs: number
+  rateLimitWaitMs: number
+  retryBackoffMs: number
+  statusCodes: Record<number, number>
+}
+
+function apiGroup(apiPath: string): RequestGroup {
+  switch (apiPath) {
+    case 'post/lastPostNew': return 'mainList'
+    case 'topic/list':
+    case 'topic/hot':
+    case 'topic/classList':
+    case 'topic/detail': return 'topicDirectory'
+    case 'post/getListByTopicId': return 'topicPosts'
+    case 'post/detail': return 'postDetail'
+    case 'comment/list': return 'comments'
+    default: return 'otherApi'
+  }
+}
+
 export class SiteAuthError extends Error {}
 
 const USER_AGENT =
@@ -50,6 +76,7 @@ export class NativeCrawler {
   private readonly sem: Semaphore
   protected readonly opts: RequestOptions
   private readonly siteToken?: string
+  private readonly metrics = new Map<RequestGroup, RequestMetrics>()
   private nextSlot = 0
 
   constructor(origin: string, opts: RequestOptions, siteToken?: string) {
@@ -61,23 +88,52 @@ export class NativeCrawler {
     this.sem = new Semaphore(opts.concurrency)
   }
 
-  private async waitTurn(): Promise<void> {
+  requestMetrics(): Partial<Record<RequestGroup, RequestMetrics>> {
+    return Object.fromEntries(this.metrics)
+  }
+
+  private async measureRequest<T>(group: RequestGroup, request: (metrics: RequestMetrics) => Promise<T>): Promise<T> {
+    let metrics = this.metrics.get(group)
+    if (!metrics) {
+      metrics = { operations: 0, attempts: 0, retries: 0, operationMs: 0, rateLimitWaitMs: 0, retryBackoffMs: 0, statusCodes: {} }
+      this.metrics.set(group, metrics)
+    }
+    metrics.operations++
+    const started = performance.now()
+    try {
+      return await request(metrics)
+    }
+    finally {
+      metrics.operationMs += performance.now() - started
+    }
+  }
+
+  private async waitTurn(metrics: RequestMetrics): Promise<void> {
     const now = Date.now()
     const start = Math.max(now, this.nextSlot)
     this.nextSlot = start + this.opts.minIntervalMs
-    if (start > now)
+    if (start > now) {
+      const started = performance.now()
       await sleep(start - now)
+      metrics.rateLimitWaitMs += performance.now() - started
+    }
   }
 
-  protected async fetchWithRetry(url: string, init: RequestInit = {}, extraRetryStatus = 403): Promise<Response> {
+  protected async fetchWithRetry(url: string, metrics: RequestMetrics, init: RequestInit = {}, extraRetryStatus = 403): Promise<Response> {
     let lastError: unknown
     for (let attempt = 0; attempt <= this.opts.retries; attempt++) {
-      if (attempt > 0)
+      if (attempt > 0) {
+        const started = performance.now()
         await sleep(800 * 2 ** (attempt - 1) + Math.floor(Math.random() * 250))
+        metrics.retryBackoffMs += performance.now() - started
+      }
 
       await this.sem.acquire()
       try {
-        await this.waitTurn()
+        await this.waitTurn(metrics)
+        metrics.attempts++
+        if (attempt > 0)
+          metrics.retries++
         const res = await fetch(url, {
           ...init,
           signal: AbortSignal.timeout(this.opts.timeoutMs),
@@ -87,6 +143,7 @@ export class NativeCrawler {
             ...init.headers,
           },
         })
+        metrics.statusCodes[res.status] = (metrics.statusCodes[res.status] ?? 0) + 1
         if (res.status === 429 || res.status === extraRetryStatus || res.status >= 500) {
           const retryAfter = Number(res.headers.get('retry-after'))
           const wait = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 3000 * 2 ** attempt
@@ -110,11 +167,11 @@ export class NativeCrawler {
     const url = new URL(`/api/app/${apiPath}`, this.origin)
     for (const [key, value] of Object.entries(query ?? {}))
       url.searchParams.set(key, String(value))
-    return this.parseJson<T>(await this.getJsonText(url), url)
+    return this.measureRequest(apiGroup(apiPath), async metrics => this.parseJson<T>(await this.getJsonText(url, metrics), url))
   }
 
-  protected async getJsonText(url: URL): Promise<string> {
-    const res = await this.fetchApi(url, {
+  protected async getJsonText(url: URL, metrics: RequestMetrics): Promise<string> {
+    const res = await this.fetchApi(url, metrics, {
       headers: { Accept: 'application/json' },
     })
     return res.text()
@@ -122,22 +179,24 @@ export class NativeCrawler {
 
   async postJson<T = any>(apiPath: string, body: Record<string, unknown> = {}): Promise<T> {
     const url = new URL(`/api/app/${apiPath}`, this.origin)
-    const res = await this.fetchApi(url, {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(body),
+    return this.measureRequest(apiGroup(apiPath), async metrics => {
+      const res = await this.fetchApi(url, metrics, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      })
+      return this.parseJson<T>(await res.text(), url)
     })
-    return this.parseJson<T>(await res.text(), url)
   }
 
-  private async fetchApi(url: URL, init: RequestInit): Promise<Response> {
+  private async fetchApi(url: URL, metrics: RequestMetrics, init: RequestInit): Promise<Response> {
     if (!this.siteToken || url.origin !== new URL(this.origin).origin)
-      return this.fetchWithRetry(url.toString(), init)
+      return this.fetchWithRetry(url.toString(), metrics, init)
 
-    const res = await this.fetchWithRetry(url.toString(), {
+    const res = await this.fetchWithRetry(url.toString(), metrics, {
       ...init,
       redirect: 'error',
       headers: { ...init.headers, token: this.siteToken },
@@ -169,7 +228,11 @@ export class NativeCrawler {
   }
 
   async downloadTo(url: string, filePath: string, imageOnly = false, noClobber = false): Promise<{ bytes: number; contentType: string }> {
-    const res = await this.fetchWithRetry(url, { headers: { Accept: '*/*' } })
+    return this.measureRequest('media', metrics => this.download(url, filePath, imageOnly, noClobber, metrics))
+  }
+
+  private async download(url: string, filePath: string, imageOnly: boolean, noClobber: boolean, metrics: RequestMetrics): Promise<{ bytes: number; contentType: string }> {
+    const res = await this.fetchWithRetry(url, metrics, { headers: { Accept: '*/*' } })
     if (!res.ok) {
       await res.body?.cancel()
       throw new Error(`HTTP ${res.status}`)

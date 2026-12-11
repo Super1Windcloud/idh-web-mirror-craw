@@ -81,6 +81,9 @@ function parseArgs(argv: string[]): CliArgs {
         args.incremental = true
         args.options.incremental = true
         break
+      case '--parallel-sites':
+        args.options.parallelSites = true
+        break
       case '--concurrency':
         args.options.concurrency = Number(next())
         break
@@ -138,6 +141,7 @@ Options:
   --max-list-pages <n>      list pages per feed (default: 4000)
   --refresh                 ignore API caches (list caches only in posts and archive modes)
   --incremental             add missing posts; same id with changed fields is archived as a new post
+  --parallel-sites          crawl up to two sites at a time in incremental mode
   --posts-only              merge public posts and their images, skip comments
   --archive                 crawl public post images and build a deduplicated offline HTML page
   --no-media                skip media downloads
@@ -160,6 +164,8 @@ async function main(): Promise<void> {
     throw new Error('--incremental only runs crawl and cannot rewrite merged posts, the archive, or use Firecrawl')
   if (args.incremental && args.options.refresh)
     throw new Error('--incremental cannot be combined with --refresh')
+  if (args.options.parallelSites && !args.incremental)
+    throw new Error('--parallel-sites requires --incremental')
 
   if (args.firecrawl) {
     const apiKey = process.env.FIRECRAWL_API_KEY?.trim() || process.env.API_KEY?.trim()

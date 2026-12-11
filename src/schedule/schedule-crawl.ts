@@ -119,17 +119,20 @@ export function mergeMissingPath(current: string | undefined, extra: string): st
   return [...parts(extra).filter(part => !seen.has(part.toLowerCase())), ...parts(current)].join(path.delimiter)
 }
 
-export function parseScheduleArgs(argv: string[]): { run: boolean, remove: boolean, show: boolean, help: boolean, clock: DailyClock } {
+export function parseScheduleArgs(argv: string[]): { run: boolean, remove: boolean, show: boolean, help: boolean, parallelSites: boolean, clock: DailyClock } {
   let run = false
   let remove = false
   let show = false
   let help = false
+  let parallelSites = false
   let hour = 9
   let minute = 0
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index]
     if (arg === '--run')
       run = true
+    else if (arg === '--parallel-sites')
+      parallelSites = true
     else if (arg === '--remove')
       remove = true
     else if (arg === '--show')
@@ -150,7 +153,9 @@ export function parseScheduleArgs(argv: string[]): { run: boolean, remove: boole
   const modes = [run, remove, show].filter(Boolean).length
   if (modes > 1)
     throw new Error('--run、--remove、--show 只能选一个')
-  return { run, remove, show, help, clock: { hour, minute } }
+  if (parallelSites && !run)
+    throw new Error('--parallel-sites 需要与 --run 同时使用')
+  return { run, remove, show, help, parallelSites, clock: { hour, minute } }
 }
 
 async function installTask(clock: DailyClock): Promise<void> {
@@ -250,7 +255,7 @@ async function ensureGrokOnPath(log: (line: string) => void): Promise<void> {
     log('当前 PATH 找不到 grok。token 需要重新登录时请设置 GROK_BIN')
 }
 
-async function runCrawl(): Promise<number> {
+async function runCrawl(parallelSites: boolean): Promise<number> {
   const root = projectRoot()
   process.chdir(root)
   const logPath = path.join(root, 'data', 'schedule-crawl.log')
@@ -275,8 +280,11 @@ async function runCrawl(): Promise<number> {
       code = refreshCode
       return code
     }
-    writeLine(`[${new Date().toISOString()}] 开始 just crawl-incremental`)
-    const crawl = spawn(process.execPath, [path.join(root, 'src', 'cli.ts'), '--incremental', '--out', 'data'], {
+    const crawlArgs = [path.join(root, 'src', 'cli.ts'), '--incremental', '--out', 'data']
+    if (parallelSites)
+      crawlArgs.push('--parallel-sites')
+    writeLine(`[${new Date().toISOString()}] 开始 just crawl-incremental${parallelSites ? ' --parallel-sites' : ''}`)
+    const crawl = spawn(process.execPath, crawlArgs, {
       cwd: root,
       env: envForCrawl(),
       windowsHide: true,
@@ -302,7 +310,7 @@ async function runCrawl(): Promise<number> {
 export async function main(): Promise<void> {
   const options = parseScheduleArgs(process.argv.slice(2))
   if (options.help) {
-    console.log('Usage: npm run schedule-crawl -- [--run] [--show] [--remove] [--hour 9] [--minute 0]')
+    console.log('Usage: npm run schedule-crawl -- [--run [--parallel-sites]] [--show] [--remove] [--hour 9] [--minute 0]')
     return
   }
   if (options.remove) {
@@ -314,7 +322,7 @@ export async function main(): Promise<void> {
     return
   }
   if (options.run) {
-    process.exitCode = await runCrawl()
+    process.exitCode = await runCrawl(options.parallelSites)
     return
   }
   await installTask(options.clock)

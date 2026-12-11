@@ -87,6 +87,70 @@ test('main list business failures are reported and later pages are scanned', asy
   expect(await fs.readFile(path.join(options.outDir, host, 'posts.jsonl'), 'utf8')).toContain(post.content)
 })
 
+test('site timing separates request attempts, retry waits and media skips', async () => {
+  const options = await fixture()
+  const fetch = mockSite()
+  const response = fetch.getMockImplementation()!
+  let first = true
+  fetch.mockImplementation(async input => {
+    if (first && new URL(input).pathname === '/api/app/post/lastPostNew') {
+      first = false
+      return new Response(null, { status: 429, headers: { 'retry-after': '0.001' } })
+    }
+    return response(input)
+  })
+
+  const [report] = await crawlSites([host], { ...options, retries: 1, minIntervalMs: 5 })
+  const measured = report!.performance!
+  expect(measured.requests.mainList).toMatchObject({ operations: 3, attempts: 4, retries: 1, statusCodes: { 200: 3, 429: 1 } })
+  expect(measured.requests.mainList!.retryBackoffMs).toBeGreaterThan(0)
+  expect(measured.requests.mainList!.rateLimitWaitMs).toBeGreaterThan(0)
+  expect(measured.requests.postDetail).toMatchObject({ attempts: 1 })
+  expect(measured.requests.comments).toMatchObject({ attempts: 1 })
+  expect(measured.requests.media).toMatchObject({ attempts: 1 })
+  expect(measured.phaseWallMs.discovery).toBeGreaterThan(0)
+  expect(report!.media.bytes).toBe(5)
+
+  const [next] = await crawlSites([host], options)
+  expect(next!.media.skipped).toBe(1)
+  expect(next!.performance!.requests.media).toBeUndefined()
+})
+
+test('parallel staging waits for both sites and records a partial run after a failed scan', async () => {
+  const options = await fixture()
+  const second = 'second.example'
+  const proceed = Promise.withResolvers<void>()
+  const started = new Set<string>()
+  const fetch = mockSite()
+  const response = fetch.getMockImplementation()!
+  fetch.mockImplementation(async input => {
+    const url = new URL(input)
+    if (url.pathname === '/api/app/post/lastPostNew' && url.searchParams.get('page') === '1') {
+      started.add(url.hostname)
+      await proceed.promise
+      if (url.hostname === host)
+        return Response.json({ code: 503 })
+    }
+    return response(input)
+  })
+
+  const running = crawlAndPublish([host, second], { ...options, parallelSites: true })
+  try {
+    await expect.poll(() => [...started].sort()).toEqual([host, second])
+    await expect(fs.access(path.join(options.outDir, 'summary.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+  }
+  finally {
+    proceed.resolve()
+    await expect(running).rejects.toThrow('主列表抓取不完整')
+  }
+  const summary = JSON.parse(await fs.readFile(path.join(options.outDir, 'summary.json'), 'utf8'))
+  expect(summary.status).toBe('partial')
+  expect(summary.sites.map((site: { site: string }) => site.site)).toEqual([host, second])
+  expect(summary.sites[1].media.downloaded).toBe(1)
+  const archived = await fs.readFile(path.join(await pinArchiveRoot(options.outDir), 'posts-merged.jsonl'), 'utf8')
+  expect(JSON.parse(archived).site).toBe(second)
+})
+
 test('a reused ID survives an old keyed deletion after the original detail was pruned', async () => {
   const options = await fixture()
   mockSite()

@@ -12,6 +12,7 @@ export interface CrawlOptions extends RequestOptions {
   outDir: string
   archiveRoot?: string
   stageDir?: string
+  parallelSites?: boolean
   refresh: boolean
   downloadMedia: boolean
   includeVideo: boolean
@@ -23,6 +24,8 @@ export interface CrawlOptions extends RequestOptions {
   siteAuthTokens?: ReadonlyMap<string, string | undefined>
   log: (msg: string) => void
 }
+
+type CrawlPhase = 'localRead' | 'discovery' | 'postSelection' | 'detailsAndComments' | 'media' | 'localWrite'
 
 export interface SiteReport {
   site: string
@@ -36,6 +39,10 @@ export interface SiteReport {
   newVersions: number
   comments: number
   users: number
+  performance?: {
+    phaseWallMs: Record<CrawlPhase, number>
+    requests: ReturnType<NativeCrawler['requestMetrics']>
+  }
   media: {
     discovered: number
     downloaded: number
@@ -285,17 +292,26 @@ export class SiteCrawler {
 
   async run(): Promise<SiteReport> {
     const startedAt = new Date().toISOString()
+    let phaseStartedAt = performance.now()
+    const endPhase = () => {
+      const now = performance.now()
+      const elapsed = Math.round(now - phaseStartedAt)
+      phaseStartedAt = now
+      return elapsed
+    }
     this.log(`[${this.host}] start -> ${this.baseDir}`)
     await fs.mkdir(this.outputPath(this.apiDir), { recursive: true })
     await this.loadDeletedIds()
     await this.loadLocalPostIds()
     await this.loadState()
+    const localRead = endPhase()
 
     await this.fetchStaticInfo()
     await this.fetchTopics(!this.opts.incremental)
     await this.enumeratePostIds()
     if (!this.opts.incremental)
       await this.crawlVideoList()
+    const discovery = endPhase()
 
     const ids: number[] = []
     const newVersionIds = new Set<number>()
@@ -337,13 +353,16 @@ export class SiteCrawler {
     }
     const limited = this.opts.maxPosts > 0 ? ids.slice(0, this.opts.maxPosts) : ids
     this.log(`[${this.host}] posts to fetch: ${limited.length} (already done: ${this.postIdsDone.size}, unchanged: ${skippedLocal}, changed: ${newVersionIds.size}, deleted: ${skippedDeleted})`)
+    const postSelection = endPhase()
 
     await this.mapLimit(limited, this.opts.concurrency, async (id) => {
       await this.crawlPost(id, newVersionIds.has(id))
     })
+    const detailsAndComments = endPhase()
 
     if (this.opts.downloadMedia)
       await this.downloadMedia()
+    const media = endPhase()
 
     await this.postsFile.flush()
     await this.commentsFile.flush()
@@ -351,6 +370,7 @@ export class SiteCrawler {
     await this.mediaFile.flush()
     await this.failuresFile.flush()
     await this.writeUsers()
+    const localWrite = endPhase()
 
     const report: SiteReport = {
       site: this.host,
@@ -364,6 +384,10 @@ export class SiteCrawler {
       newVersions: this.stats.newVersions,
       comments: this.commentIdsDone.size,
       users: this.users.size,
+      performance: {
+        phaseWallMs: { localRead, discovery, postSelection, detailsAndComments, media, localWrite },
+        requests: this.http.requestMetrics(),
+      },
       media: {
         discovered: this.stats.mediaDiscovered,
         downloaded: this.stats.mediaDownloaded,
@@ -1213,18 +1237,32 @@ export class SiteCrawler {
 export async function crawlSites(sites: string[], options: CrawlOptions): Promise<SiteReport[]> {
   const reports: SiteReport[] = []
   const failures: string[] = []
-  for (const site of sites) {
+  const crawl = async (site: string) => {
+    let report: SiteReport | undefined
     try {
-      const report = await new SiteCrawler(site, options).run()
-      reports.push(report)
+      report = await new SiteCrawler(site, options).run()
       const listError = report.failures.find(failure => failure.kind === 'list')
       if (listError)
         throw new Error(`主列表抓取不完整（第 ${listError.id} 页）：${listError.message}`)
+      return { report }
     }
     catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      failures.push(`[${site}] ${message}`)
-      options.log(`[${site}] ${message}`)
+      return { report, failure: `[${site}] ${message}` }
+    }
+  }
+  // Windows treats case variants and trailing dots/spaces as the same directory.
+  const distinctDirectories = new Set(sites.map(site => site.toLowerCase().replace(/[. ]+$/, '')))
+  const batchSize = options.parallelSites && options.incremental && options.stageDir && distinctDirectories.size === sites.length ? 2 : 1
+  for (let index = 0; index < sites.length; index += batchSize) {
+    const results = await Promise.all(sites.slice(index, index + batchSize).map(crawl))
+    for (const { report, failure } of results) {
+      if (report)
+        reports.push(report)
+      if (failure) {
+        failures.push(failure)
+        options.log(failure)
+      }
     }
   }
   await fs.mkdir(options.outDir, { recursive: true })
