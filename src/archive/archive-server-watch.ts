@@ -120,6 +120,7 @@ async function main(): Promise<void> {
     cwd: root,
     files: [
       entry,
+      path.join(root, 'src/archive/archive-favorites.ts'),
       path.join(root, 'src/archive/archive.ts'),
       path.join(root, 'src/shared/atomic-file.ts'),
       path.join(root, 'src/archive/publication-stamp.ts'),

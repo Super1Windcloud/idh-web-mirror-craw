@@ -4,7 +4,9 @@ import http from 'node:http'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { ArchiveBuilderStaleError } from './archive-builder-stamp.ts'
+import { isFavoriteKeyList, readArchiveFavorites, updateArchiveFavorites, type FavoriteAction } from './archive-favorites.ts'
 import { deleteArchivePosts, type ArchiveSource } from './archive.ts'
+import { deletedPostKey } from '../posts/deleted-posts.ts'
 
 const RELOAD_SCRIPT = `<script>
 (function () {
@@ -177,6 +179,36 @@ export async function startArchiveServer(root: string, port = 0): Promise<Runnin
   async function handle(request: http.IncomingMessage, response: http.ServerResponse): Promise<void> {
     try {
       const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+      if (url.pathname === '/archive/favorites') {
+        response.setHeader('Cache-Control', 'no-store')
+        const bound = server.address()
+        const host = request.headers.host?.toLowerCase()
+        const origin = request.headers.origin
+        if (!bound || typeof bound === 'string' || (host !== `127.0.0.1:${bound.port}` && host !== `localhost:${bound.port}`)
+          || (origin && origin !== `http://${host}`)) {
+          sendJson(response, 403, { error: 'Favorites require the local archive origin' })
+          return
+        }
+        if (request.method === 'GET') {
+          sendJson(response, 200, { keys: await readArchiveFavorites(archive) })
+          return
+        }
+        if (request.method !== 'POST') {
+          sendJson(response, 405, { error: 'method not allowed' })
+          return
+        }
+        if (request.headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
+          sendJson(response, 415, { error: 'Favorites require application/json' })
+          return
+        }
+        const body = JSON.parse(await readBody(request)) as { action?: FavoriteAction; keys?: unknown } | null
+        if ((body?.action !== 'add' && body?.action !== 'remove' && body?.action !== 'import') || !isFavoriteKeyList(body.keys)) {
+          sendJson(response, 400, { error: 'Invalid favorites update' })
+          return
+        }
+        sendJson(response, 200, { keys: await updateArchiveFavorites(archive, body.action, body.keys) })
+        return
+      }
       if (request.method === 'POST' && url.pathname === '/archive/delete') {
         const body = JSON.parse(await readBody(request)) as { sources?: ArchiveSource[] }
         if (!Array.isArray(body.sources)) {
@@ -186,7 +218,10 @@ export async function startArchiveServer(root: string, port = 0): Promise<Runnin
         const run = chain.then(() => deleteArchivePosts(archive, body.sources ?? []))
         chain = run.then(() => {}, () => {})
         const removed = await run
-        sendJson(response, 200, { removed })
+        const favoriteKeys = removed.length
+          ? await updateArchiveFavorites(archive, 'remove', removed.map(source => deletedPostKey(source.site, source.id, source.contentKey))).catch(() => undefined)
+          : undefined
+        sendJson(response, 200, { removed, favoriteKeys })
         return
       }
       if (request.method === 'GET' && url.pathname === '/archive/reload') {
