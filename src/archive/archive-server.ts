@@ -4,7 +4,7 @@ import http from 'node:http'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { ArchiveBuilderStaleError } from './archive-builder-stamp.ts'
-import { isFavoriteKeyList, readArchiveFavorites, updateArchiveFavorites, type FavoriteAction } from './archive-favorites.ts'
+import { isFavoriteKeyList, readArchiveFavorites, restoreArchiveFavorites, updateArchiveFavorites, type FavoriteAction } from './archive-favorites.ts'
 import { deleteArchivePosts, type ArchiveSource } from './archive.ts'
 import { deletedPostKey } from '../posts/deleted-posts.ts'
 
@@ -201,7 +201,11 @@ export async function startArchiveServer(root: string, port = 0): Promise<Runnin
           sendJson(response, 415, { error: 'Favorites require application/json' })
           return
         }
-        const body = JSON.parse(await readBody(request)) as { action?: FavoriteAction; keys?: unknown } | null
+        const body = JSON.parse(await readBody(request)) as { action?: FavoriteAction | 'restore'; keys?: unknown; text?: unknown } | null
+        if (body?.action === 'restore' && typeof body.text === 'string') {
+          sendJson(response, 200, { keys: await restoreArchiveFavorites(archive, body.text) })
+          return
+        }
         if ((body?.action !== 'add' && body?.action !== 'remove' && body?.action !== 'import') || !isFavoriteKeyList(body.keys)) {
           sendJson(response, 400, { error: 'Invalid favorites update' })
           return

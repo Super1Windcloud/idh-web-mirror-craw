@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { createHash } from 'node:crypto'
 import { expect, test } from 'vitest'
 import { archiveBuilderStamp } from '../src/archive/archive-builder-stamp.ts'
 import { startArchiveServer } from '../src/archive/archive-server.ts'
@@ -26,7 +27,7 @@ async function readUntil(body: ReadableStream<Uint8Array> | null, needle: string
 
 test('favorites persist across server restarts and merge simultaneous edits', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-favorites-'))
-  const file = path.join(root, 'favorites.json')
+  const file = path.join(root, 'favorites.jsonl')
   const first = 'idh166.com#7#1111111111111111'
   const second = 'idh166.com#7#2222222222222222'
   const legacy = 'yq141.com#12'
@@ -49,6 +50,12 @@ test('favorites persist across server restarts and merge simultaneous edits', as
     const edits = await Promise.all([request('add', [first]), request('add', [second])])
     for (const edit of edits) expect(edit.status).toBe(200)
     expect((await read()).sort()).toEqual([first, second])
+    const added = (await fs.readFile(file, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    expect(added).toHaveLength(2)
+    const survivor = added.find(item => item.contentKey === '2222222222222222')
+    expect(survivor).toEqual({ site: 'idh166.com', id: 7, contentKey: '2222222222222222', favoritedAt: expect.any(String) })
+    expect(new Date(survivor.favoritedAt).toISOString()).toBe(survivor.favoritedAt)
+    expect((await request('add', [second])).status).toBe(200)
     expect((await request('import', [legacy])).status).toBe(200)
     expect((await request('remove', [legacy])).status).toBe(200)
     expect((await request('import', [legacy])).status).toBe(200)
@@ -59,7 +66,7 @@ test('favorites persist across server restarts and merge simultaneous edits', as
     server = await startArchiveServer(root)
     expect((await read()).sort()).toEqual([first, second])
     expect(await (await request('remove', [first])).json()).toEqual({ keys: [second] })
-    expect(JSON.parse(await fs.readFile(file, 'utf8'))).toMatchObject({ version: 1, keys: [second] })
+    expect(await fs.readFile(file, 'utf8')).toBe(JSON.stringify(survivor) + '\n')
   }
   finally {
     await server.close()
@@ -67,9 +74,53 @@ test('favorites persist across server restarts and merge simultaneous edits', as
   }
 })
 
-test('an unreadable favorites file is preserved when a write fails', async () => {
+test('migration preserves keyed versions, import history and an empty JSONL after removing all favorites', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-favorites-migrate-'))
+  const jsonl = path.join(root, 'favorites.jsonl')
+  const old = path.join(root, 'favorites.json')
+  const first = 'idh166.com#7#1111111111111111'
+  const second = 'yq141.com#12'
+  const previousImport = ['idh166.com#9']
+  const digest = createHash('sha256').update(JSON.stringify(previousImport)).digest('hex')
+  const legacy = JSON.stringify({ version: 1, keys: [first, second, first], legacyImports: [digest] })
+  await fs.writeFile(old, legacy)
+  await fs.writeFile(path.join(root, 'index.html'), '<html></html>')
+  const server = await startArchiveServer(root)
+  const url = server.url + '/archive/favorites'
+  const update = (body: object) => fetch(url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  })
+  try {
+    const responses = await Promise.all([fetch(url), fetch(url)])
+    for (const response of responses) expect(await response.json()).toEqual({ keys: [first, second] })
+    expect(await fs.readFile(old + '.bak', 'utf8')).toBe(legacy)
+    expect((await fs.readFile(jsonl, 'utf8')).trim().split('\n').map(line => JSON.parse(line))).toEqual([
+      { site: 'idh166.com', id: 7, contentKey: '1111111111111111', favoritedAt: null },
+      { site: 'yq141.com', id: 12, favoritedAt: null },
+    ])
+    expect(await (await update({ action: 'import', keys: previousImport })).json()).toEqual({ keys: [first, second] })
+    expect(await (await update({ action: 'remove', keys: [first, second] })).json()).toEqual({ keys: [] })
+    expect(await fs.readFile(jsonl, 'utf8')).toBe('')
+    await fs.writeFile(old, legacy)
+    expect(await (await fetch(url)).json()).toEqual({ keys: [] })
+    const row = { site: 'idh166.com', id: 7, contentKey: '1111111111111111', favoritedAt: '2026-12-11T01:00:00.000Z' }
+    const text = JSON.stringify(row) + '\r\n'
+    expect(await (await update({ action: 'restore', text })).json()).toEqual({ keys: [first] })
+    expect(await (await update({ action: 'restore', text: legacy })).json()).toEqual({ keys: [first, second] })
+    expect((await fs.readFile(jsonl, 'utf8')).split('\n')[0]).toBe(JSON.stringify(row))
+    const invalid = await update({ action: 'restore', text: text + '{"site":"yq141.com","id":12,"deletedAt":"x"}' })
+    expect(invalid.status).toBe(400)
+    expect(await (await fetch(url)).json()).toEqual({ keys: [first, second] })
+  }
+  finally {
+    await server.close()
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test.each(['favorites.json', 'favorites.jsonl'])('preserves unreadable %s when a write fails', async name => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-favorites-invalid-'))
-  const file = path.join(root, 'favorites.json')
+  const file = path.join(root, name)
   await fs.writeFile(path.join(root, 'index.html'), '<html></html>')
   await fs.writeFile(file, '{invalid')
   const server = await startArchiveServer(root)

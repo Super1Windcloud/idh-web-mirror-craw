@@ -4,66 +4,141 @@ import path from 'node:path'
 import { writeAtomic } from '../shared/atomic-file.ts'
 import { withArchiveLock } from './archive-lock.ts'
 
-export const ARCHIVE_FAVORITES_FILE = 'favorites.json'
+export const ARCHIVE_FAVORITES_FILE = 'favorites.jsonl'
+const LEGACY_FILE = 'favorites.json'
+const IMPORTS_FILE = '.favorites-imports.json'
 const SOURCE_KEY = /^[a-z0-9.-]+#(?:0|[1-9][0-9]{0,19})(?:#[0-9a-f]{16})?$/i
 const IMPORT_KEY = /^[0-9a-f]{64}$/
 
-interface FavoritesFile {
-  version: 1
-  keys: string[]
-  legacyImports?: string[]
+interface Favorite {
+  site: string
+  id: number | string
+  contentKey?: string
+  favoritedAt: string | null
 }
 
+type Favorites = Map<string, Favorite>
 export type FavoriteAction = 'add' | 'remove' | 'import'
 
-export function isFavoriteKeyList(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every(key => typeof key === 'string' && key.length <= 255 && SOURCE_KEY.test(key))
+function validKey(key: unknown): key is string {
+  return typeof key === 'string' && key.length <= 255 && SOURCE_KEY.test(key)
 }
 
-async function readFavoritesFile(file: string): Promise<FavoritesFile> {
-  let text: string
+export function isFavoriteKeyList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(validKey)
+}
+
+function fromKey(key: string, favoritedAt: string | null): Favorite {
+  if (!validKey(key)) throw new Error('Invalid favorite key')
+  const [site, rawId, contentKey] = key.split('#')
+  // Legacy keys allow up to 20 digits. Avoid rounding IDs outside the JS safe integer range.
+  const id = Number.isSafeInteger(Number(rawId)) ? Number(rawId) : rawId
+  return { site, id, ...(contentKey ? { contentKey } : {}), favoritedAt }
+}
+
+function parseRows(text: string): Favorites {
+  const rows: Favorites = new Map()
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue
+    const row = JSON.parse(line) as Partial<Favorite> | null
+    if (!row || typeof row.site !== 'string' || !/^[a-z0-9.-]+$/i.test(row.site)
+      || !(Number.isSafeInteger(row.id) || (typeof row.id === 'string' && /^\d+$/.test(row.id)))
+      || (row.contentKey !== undefined && (typeof row.contentKey !== 'string' || !/^[0-9a-f]{16}$/i.test(row.contentKey)))
+      || (row.favoritedAt !== null && typeof row.favoritedAt !== 'string'))
+      throw new Error('Invalid favorites.jsonl record')
+    const key = row.site + '#' + row.id + (row.contentKey ? '#' + row.contentKey : '')
+    if (!rows.has(key)) rows.set(key, fromKey(key, row.favoritedAt))
+  }
+  return rows
+}
+
+function saveRows(root: string, rows: Favorites): Promise<void> {
+  const lines = [...rows.values()].map(row => JSON.stringify(row) + '\n')
+  return writeAtomic(path.join(root, ARCHIVE_FAVORITES_FILE), lines.join(''))
+}
+
+async function readOptional(file: string): Promise<string | undefined> {
   try {
-    text = await fs.readFile(file, 'utf8')
+    return await fs.readFile(file, 'utf8')
   }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { version: 1, keys: [] }
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
     throw error
   }
-  const saved = JSON.parse(text) as Partial<FavoritesFile> | null
-  if (saved?.version !== 1 || !isFavoriteKeyList(saved.keys) || (saved.legacyImports !== undefined
-    && (!Array.isArray(saved.legacyImports) || !saved.legacyImports.every(key => typeof key === 'string' && IMPORT_KEY.test(key)))))
-    throw new Error('Invalid favorites.json')
-  return { version: 1, keys: saved.keys, ...(saved.legacyImports ? { legacyImports: saved.legacyImports } : {}) }
+}
+
+function importHistory(value: unknown): Set<string> {
+  if (!Array.isArray(value) || !value.every(key => typeof key === 'string' && IMPORT_KEY.test(key)))
+    throw new Error('Invalid favorite import history')
+  return new Set(value)
+}
+
+function parseLegacy(text: string): { rows: Favorites; imports: Set<string> } {
+  const saved = JSON.parse(text) as { version?: number; keys?: unknown; legacyImports?: unknown } | null
+  if (saved?.version !== 1 || !isFavoriteKeyList(saved.keys)) throw new Error('Invalid favorites.json')
+  const rows: Favorites = new Map()
+  for (const key of saved.keys) rows.set(key, fromKey(key, null))
+  return { rows, imports: importHistory(saved.legacyImports ?? []) }
+}
+
+// Called under the archive lock. Even a zero-byte JSONL file is authoritative after migration.
+async function loadOrMigrate(root: string): Promise<Favorites> {
+  const text = await readOptional(path.join(root, ARCHIVE_FAVORITES_FILE))
+  if (text !== undefined) return parseRows(text)
+  const legacy = path.join(root, LEGACY_FILE)
+  const original = await readOptional(legacy)
+  if (original === undefined) return new Map()
+  const { rows, imports } = parseLegacy(original)
+  if (imports.size)
+    await writeAtomic(path.join(root, IMPORTS_FILE), JSON.stringify([...imports]) + '\n')
+  await saveRows(root, rows)
+  if (await readOptional(legacy + '.bak') === undefined)
+    await fs.rename(legacy, legacy + '.bak')
+  return rows
 }
 
 export async function readArchiveFavorites(root: string): Promise<string[]> {
-  const saved = await readFavoritesFile(path.join(root, ARCHIVE_FAVORITES_FILE))
-  return [...new Set(saved.keys)]
+  const text = await readOptional(path.join(root, ARCHIVE_FAVORITES_FILE))
+  if (text !== undefined) return [...parseRows(text).keys()]
+  return withArchiveLock(root, async () => [...(await loadOrMigrate(root)).keys()], 20_000)
 }
 
 export async function updateArchiveFavorites(root: string, action: FavoriteAction, keys: string[]): Promise<string[]> {
   if (!keys.length) return readArchiveFavorites(root)
-  const file = path.join(root, ARCHIVE_FAVORITES_FILE)
+  if (!isFavoriteKeyList(keys)) throw new Error('Invalid favorite keys')
+  const additions: Favorites = new Map()
+  const time = action === 'add' ? new Date().toISOString() : null
+  for (const key of keys) additions.set(key, fromKey(key, time))
+  return applyFavorites(root, action, additions)
+}
+
+export async function restoreArchiveFavorites(root: string, text: string): Promise<string[]> {
+  const first = text.trimStart().split(/\r?\n/, 1)[0]
+  const rows = first === '{' || /^\{\s*"(?:version|keys|legacyImports)"\s*:/.test(first)
+    ? parseLegacy(text).rows
+    : parseRows(text)
+  return applyFavorites(root, 'add', rows)
+}
+
+async function applyFavorites(root: string, action: FavoriteAction, incoming: Favorites): Promise<string[]> {
   return withArchiveLock(root, async () => {
-    const saved = await readFavoritesFile(file)
-    const current = new Set(saved.keys)
-    const size = current.size
-    let importChanged = false
+    const rows = await loadOrMigrate(root)
+    const size = rows.size
+    const importsFile = path.join(root, IMPORTS_FILE)
+    let imports: Set<string> | undefined
     if (action === 'import') {
-      const snapshot = JSON.stringify([...new Set(keys)].sort())
+      const snapshot = JSON.stringify([...incoming.keys()].sort())
       const fingerprint = createHash('sha256').update(snapshot).digest('hex')
-      const imports = saved.legacyImports ?? []
-      if (imports.includes(fingerprint)) return [...current]
-      saved.legacyImports = [...imports, fingerprint]
-      importChanged = true
+      imports = importHistory(JSON.parse(await readOptional(importsFile) ?? '[]'))
+      if (imports.has(fingerprint)) return [...rows.keys()]
+      imports.add(fingerprint)
     }
-    for (const key of keys) {
-      if (action === 'remove') current.delete(key)
-      else current.add(key)
+    for (const [key, row] of incoming) {
+      if (action === 'remove') rows.delete(key)
+      else if (!rows.has(key)) rows.set(key, row)
     }
-    saved.keys = [...current]
-    if (current.size !== size || importChanged)
-      await writeAtomic(file, JSON.stringify(saved, null, 2) + '\n')
-    return saved.keys
+    if (rows.size !== size) await saveRows(root, rows)
+    if (imports) await writeAtomic(importsFile, JSON.stringify([...imports]) + '\n')
+    return [...rows.keys()]
   }, 20_000)
 }

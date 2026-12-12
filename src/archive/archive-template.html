@@ -295,7 +295,7 @@
       <div class="bulk">
         <label class="choice" for="page-all"><input type="checkbox" id="page-all">全选筛选结果</label>
         <button type="button" id="favorite-transfer" hidden></button>
-        <input type="file" id="favorite-file" accept=".json,application/json" hidden>
+        <input type="file" id="favorite-file" accept=".jsonl,.json,application/json,application/x-ndjson" hidden>
         <button type="button" id="clear-selected" hidden disabled>取消选择</button>
         <button type="button" id="delete-selected" class="danger" title="快捷键 Delete" hidden disabled>删除所选</button>
       </div>
@@ -426,11 +426,11 @@
     favoriteNote.hidden = !message
   }
 
-  async function requestFavorites(action, keys) {
+  async function requestFavorites(action, data) {
     const response = await fetch(favoritesEndpoint, action ? {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, keys }),
+      body: JSON.stringify(action === 'restore' ? { action, text: data } : { action, keys: data }),
     } : { cache: 'no-store' })
     if (!response.ok) throw new Error('Favorites request failed')
     const saved = await response.json()
@@ -460,11 +460,15 @@
   }
 
   function exportLegacyFavorites() {
-    const data = JSON.stringify({ version: 1, keys: [...favoriteKeys] }, null, 2) + '\n'
-    const url = URL.createObjectURL(new Blob([data], { type: 'application/json' }))
+    const lines = [...favoriteKeys].map(key => {
+      const [site, rawId, contentKey] = key.split('#')
+      const id = Number.isSafeInteger(Number(rawId)) ? Number(rawId) : rawId
+      return JSON.stringify({ site, id, contentKey, favoritedAt: null }) + '\n'
+    })
+    const url = URL.createObjectURL(new Blob(lines, { type: 'application/x-ndjson' }))
     const link = document.createElement('a')
     link.href = url
-    link.download = 'archive-favorites.json'
+    link.download = 'archive-favorites.jsonl'
     link.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
@@ -474,21 +478,19 @@
     savingFavorite = true
     try {
       if (file.size > 1_000_000) throw new Error('File too large')
-      const saved = JSON.parse(await file.text())
-      if (saved?.version !== 1 || !Array.isArray(saved.keys) || !saved.keys.every(validFavoriteKey))
-        throw new Error('Invalid favorites file')
+      const text = await file.text()
       await ensureFavoritesLoaded()
-      favoriteKeys = await requestFavorites('add', saved.keys)
+      favoriteKeys = await requestFavorites('restore', text)
       showFavoriteNote('')
       refreshShown(false)
     }
-    catch { showFavoriteNote('导入收藏失败，请检查 JSON 文件和本地归档服务。') }
+    catch { showFavoriteNote('导入收藏失败，请检查 JSONL 或旧版 JSON 文件和本地归档服务。') }
     finally { savingFavorite = false }
   }
 
   async function moveFavorite(post) {
     if (!canSaveFavorites) {
-      showFavoriteNote('请通过本地归档服务打开页面，将收藏保存到 favorites.json。')
+      showFavoriteNote('请通过本地归档服务打开页面，将收藏保存到 favorites.jsonl。')
       return
     }
     if (savingFavorite) return
