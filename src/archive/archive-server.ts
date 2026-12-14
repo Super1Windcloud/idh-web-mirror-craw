@@ -12,7 +12,10 @@ const RELOAD_SCRIPT = `<script>
 (function () {
   if (!window.EventSource) return
   var source = new EventSource('/archive/reload')
-  source.addEventListener('reload', function () { location.reload() })
+  source.addEventListener('reload', function () {
+    window.dispatchEvent(new Event('archive-before-reload'))
+    location.reload()
+  })
 })()
 </script>
 `

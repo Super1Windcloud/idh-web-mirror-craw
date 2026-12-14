@@ -575,11 +575,15 @@
     focus.focus({ preventScroll: true })
   }
 
-  function switchView(favorites) {
-    if (showingFavorites === favorites) return
+  function setView(favorites) {
     showingFavorites = favorites
     homeView.setAttribute('aria-pressed', String(!favorites))
     favoritesView.setAttribute('aria-pressed', String(favorites))
+  }
+
+  function switchView(favorites) {
+    if (showingFavorites === favorites) return
+    setView(favorites)
     search.value = ''
     filterKind.value = ''
     clearRanges()
@@ -835,7 +839,10 @@
       option.textContent = value
       filterValue.append(option)
     }
-    filterValue.value = [...filterValue.options].some(option => option.value === previous) ? previous : ''
+    // Keep the filter active even after the last matching post is deleted.
+    if (previous && ![...filterValue.options].some(option => option.value === previous))
+      filterValue.add(new Option(previous, previous))
+    filterValue.value = previous
   }
 
   function matchesFilter(post) {
@@ -1547,6 +1554,44 @@
     refreshShown(true)
   }
 
+  function setRangePanelOpen(open) {
+    rangePanel.hidden = !open
+    rangeToggle.setAttribute('aria-expanded', String(open))
+  }
+
+  // Carry filters across the server's reload only, scoped to this tab and history entry.
+  window.addEventListener('archive-before-reload', () => {
+    const archiveFilters = {
+      favorites: showingFavorites,
+      search: search.value,
+      kind: filterKind.value,
+      value: filterValue.value,
+      expanded: !rangePanel.hidden,
+      unit: weightUnit.value,
+      ranges: Object.fromEntries(rangeFields.map(({ kind, min, max }) => [kind, [min.value, max.value]])),
+    }
+    history.replaceState({ ...history.state, archiveFilters }, '')
+  })
+
+  function restoreFilters() {
+    if (!history.state?.archiveFilters) return
+    const { archiveFilters: saved, ...rest } = history.state
+    history.replaceState(rest, '')
+    setView(saved.favorites)
+    search.value = saved.search
+    filterKind.value = saved.kind
+    if (saved.kind && saved.value)
+      filterValue.add(new Option(saved.value, saved.value, false, true))
+    setRangePanelOpen(saved.expanded)
+    weightUnit.value = saved.unit
+    for (const { kind, min, max } of rangeFields) {
+      const bounds = saved.ranges[kind]
+      if (!bounds) continue
+      min.value = bounds[0]
+      max.value = bounds[1]
+    }
+  }
+
   homeView.addEventListener('click', () => switchView(false))
   favoritesView.addEventListener('click', () => switchView(true))
   favoriteTransfer.addEventListener('click', () => {
@@ -1565,8 +1610,7 @@
   })
   filterValue.addEventListener('change', filter)
   rangeToggle.addEventListener('click', () => {
-    rangePanel.hidden = !rangePanel.hidden
-    rangeToggle.setAttribute('aria-expanded', String(!rangePanel.hidden))
+    setRangePanelOpen(rangePanel.hidden)
     renderWindow()
   })
   rangePanel.addEventListener('input', event => {
@@ -1629,6 +1673,7 @@
     renderedKey = ''
     renderWindow()
   }).observe(pageMain)
+  restoreFilters()
   refreshShown(true)
   if (canSaveFavorites)
     void ensureFavoritesLoaded().catch(() => showFavoriteNote('收藏加载失败，请检查本地归档服务。'))
