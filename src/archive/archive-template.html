@@ -76,6 +76,18 @@
   input[type="checkbox"] { width: 1.05rem; min-width: 1.05rem; height: 1.05rem; min-height: 1.05rem; padding: 0; accent-color: var(--accent); }
   input::placeholder { color: var(--muted); opacity: 1; }
   .archive-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; min-height: 30px; }
+  .range-tools { display: flex; align-items: center; gap: 10px; }
+  .range-tools button, #range-clear { min-height: 30px; padding: 3px 8px; font-size: .88rem; color: var(--accent); }
+  #range-toggle { display: flex; align-items: center; gap: 8px; border-color: transparent; background: none; }
+  #range-toggle::after { content: ''; width: 7px; height: 7px; margin: 0 2px 3px 0; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+  #range-toggle[aria-expanded="true"]::after { transform: rotate(225deg); margin-block: 3px 0; }
+  #range-toggle[aria-expanded="true"], #range-toggle[data-active="true"] { background: var(--accent-soft); }
+  .range-panel { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; align-items: center; gap: 8px 16px; padding: 4px 0; }
+  .range-field { display: grid; grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 6px; color: var(--muted); font-size: .88rem; }
+  .range-field input, .range-field select { min-width: 0; min-height: 34px; padding: 4px 6px; }
+  .range-field select { width: auto; }
+  .range-field input[aria-invalid="true"] { border-color: var(--danger); }
+  #range-error { grid-column: 1 / -1; color: var(--danger); font-size: .88rem; margin: 0; }
   .bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .choice { display: flex; align-items: center; gap: 6px; width: auto; min-height: 42px; color: var(--ink); }
   .bulk .choice { min-height: 30px; }
@@ -251,14 +263,24 @@
   }
   .empty { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--muted); padding: 16px; }
   #more { height: 1px; }
+  @media (max-width: 1000px) {
+    .range-panel { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; }
+    #range-clear { justify-self: end; }
+  }
   @media (max-width: 860px) {
     #post-window { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 640px) {
+    .range-panel { grid-template-columns: minmax(0, 1fr); }
+    .range-field { grid-template-columns: 6rem minmax(0, 1fr) auto minmax(0, 1fr); }
+    .range-field input { font-size: 1rem; }
   }
   @media (max-width: 560px) {
     .container { padding-inline: 16px; }
     #post-window { grid-template-columns: minmax(0, 1fr); }
     .archive-toolbar { grid-template-columns: auto minmax(0, 1fr); gap: 6px; }
     .filter-fields { grid-column: 1 / -1; }
+    .range-tools { gap: 4px; }
   }
 </style>
 <main class="container" id="main">
@@ -291,7 +313,10 @@
       </div>
     </div>
     <div class="archive-summary">
-      <p class="status" id="status" role="status"></p>
+      <div class="range-tools">
+        <button type="button" id="range-toggle" aria-controls="range-panel" aria-expanded="false">范围筛选</button>
+        <p class="status" id="status" role="status"></p>
+      </div>
       <div class="bulk">
         <label class="choice" for="page-all"><input type="checkbox" id="page-all">全选筛选结果</label>
         <button type="button" id="favorite-transfer" hidden></button>
@@ -299,6 +324,28 @@
         <button type="button" id="clear-selected" hidden disabled>取消选择</button>
         <button type="button" id="delete-selected" class="danger" title="快捷键 Delete" hidden disabled>删除所选</button>
       </div>
+    </div>
+    <div class="range-panel" id="range-panel" role="group" aria-label="范围筛选" hidden>
+      <div class="range-field" role="group" aria-label="身高（厘米）">
+        <span>身高 cm</span>
+        <input id="height-min" type="number" inputmode="decimal" min="0" step="any" placeholder="最低" aria-label="最低身高（厘米）">
+        <span>至</span>
+        <input id="height-max" type="number" inputmode="decimal" min="0" step="any" placeholder="最高" aria-label="最高身高（厘米）">
+      </div>
+      <div class="range-field" role="group" aria-label="年龄（岁）">
+        <span>年龄 岁</span>
+        <input id="age-min" type="number" inputmode="numeric" min="0" step="1" placeholder="最小" aria-label="最小年龄（岁）">
+        <span>至</span>
+        <input id="age-max" type="number" inputmode="numeric" min="0" step="1" placeholder="最大" aria-label="最大年龄（岁）">
+      </div>
+      <div class="range-field" role="group" aria-label="体重">
+        <span>体重 <select id="weight-unit" aria-label="体重单位"><option value="kg">kg</option><option value="斤">斤</option></select></span>
+        <input id="weight-min" type="number" inputmode="decimal" min="0" step="any" placeholder="最轻" aria-label="最低体重">
+        <span>至</span>
+        <input id="weight-max" type="number" inputmode="decimal" min="0" step="any" placeholder="最重" aria-label="最高体重">
+      </div>
+      <button type="button" id="range-clear">清空范围</button>
+      <p id="range-error" role="alert" hidden></p>
     </div>
   </div>
   <p class="favorite-note" id="favorite-note" role="status" hidden></p>
@@ -338,6 +385,16 @@
   const search = document.querySelector('#search')
   const filterKind = document.querySelector('#filter-kind')
   const filterValue = document.querySelector('#filter-value')
+  const rangeToggle = document.querySelector('#range-toggle')
+  const rangePanel = document.querySelector('#range-panel')
+  const rangeClear = document.querySelector('#range-clear')
+  const rangeError = document.querySelector('#range-error')
+  const weightUnit = document.querySelector('#weight-unit')
+  const rangeFields = ['height', 'age', 'weight'].map(kind => ({
+    kind,
+    min: document.querySelector('#' + kind + '-min'),
+    max: document.querySelector('#' + kind + '-max'),
+  }))
   const homeView = document.querySelector('#home-view')
   const favoritesView = document.querySelector('#favorites-view')
   const favoriteNote = document.querySelector('#favorite-note')
@@ -525,6 +582,7 @@
     favoritesView.setAttribute('aria-pressed', String(favorites))
     search.value = ''
     filterKind.value = ''
+    clearRanges()
     refreshShown(true)
   }
 
@@ -537,7 +595,7 @@
   }
 
   function isMeasuredTag(tag) {
-    return tag.startsWith('家用 ') || tag.startsWith('服務 ') || tag.startsWith('聯繫 ') || /^\d+歲$/.test(tag)
+    return tag.startsWith('家用 ') || tag.startsWith('服務 ') || tag.startsWith('聯繫 ') || /^\d+[岁歲]$/.test(tag)
   }
 
   function postName(post) {
@@ -582,34 +640,28 @@
   }
 
   function heightOf(content) {
-    const metric = content.match(/身高[^\d\n]{0,8}1\s*米\s*(\d{2})/)
+    const metric = content.match(/身高[^\d\n]{0,8}1\s*[米.．,]\s*(\d{1,2})(?!\d)/)
     if (metric) {
-      const cm = 100 + Number(metric[1])
+      const cm = 100 + Number(metric[1].padEnd(2, '0'))
       if (cm >= 140 && cm <= 200)
         return cm + 'cm'
     }
-    const decimal = content.match(/身高[^\d\n]{0,8}1\s*[.．,]\s*(\d{2})/)
-    if (decimal) {
-      const cm = Number('1' + decimal[1])
-      if (cm >= 140 && cm <= 200)
-        return cm + 'cm'
-    }
-    const plain = content.match(/身高[^\d\n]{0,8}(\d{2,3})\s*(?:cm|厘米)?/i)
+    const plain = content.match(/身高[^\d\n]{0,8}(\d{3}(?:[.．]\d+)?)(?!\d)/)
     if (!plain)
       return ''
-    const cm = Number(plain[1])
+    const cm = Number(plain[1].replace('．', '.'))
     return cm >= 140 && cm <= 200 ? cm + 'cm' : ''
   }
 
   function weightOf(content) {
-    const found = content.match(/(?:体重|體重)[^\d\n]{0,8}(\d{2,3})\s*(斤|kg|公斤)?/i)
+    const found = content.match(/(?:体重|體重)[^\d\n]{0,8}(\d{2,3}(?:[.．]\d+)?)(?!\d)\s*(斤|kg|公斤|千克)?/i)
     if (!found)
       return ''
-    const number = Number(found[1])
+    const number = Number(found[1].replace('．', '.'))
     if (number < 35 || number > 160)
       return ''
     const unit = (found[2] || '').toLowerCase()
-    if (unit === 'kg' || unit === '公斤')
+    if (unit === 'kg' || unit === '公斤' || unit === '千克')
       return number + 'kg'
     if (unit === '斤' || number >= 70)
       return number + '斤'
@@ -629,7 +681,7 @@
 
   function agesOf(post) {
     return tagList(post).filter((tag) => {
-      const match = /^(\d{1,3})歲$/.exec(tag)
+      const match = /^(\d{1,3})[岁歲]$/.exec(tag)
       if (!match)
         return false
       const age = Number(match[1])
@@ -753,7 +805,7 @@
   function compareMeasures(left, right) {
     const unitOrder = { kg: 0, '斤': 1, cm: 0 }
     const parse = (value) => {
-      const match = /^(\d+)(cm|kg|斤)$/.exec(value)
+      const match = /^(\d+(?:\.\d+)?)(cm|kg|斤)$/.exec(value)
       return match ? { number: Number(match[1]), unit: match[2] } : null
     }
     const a = parse(left)
@@ -814,6 +866,52 @@
     if (kind === 'telegram')
       return (hasTelegram(post) ? '有' : '无') === value
     return true
+  }
+
+  function clearRanges() {
+    for (const { min, max } of rangeFields) {
+      min.value = ''
+      max.value = ''
+    }
+  }
+
+  function readRanges() {
+    const ranges = []
+    let error = ''
+    for (const { kind, min, max } of rangeFields) {
+      const lower = min.value === '' ? -Infinity : min.valueAsNumber
+      const upper = max.value === '' ? Infinity : max.valueAsNumber
+      const reversed = lower > upper
+      min.setAttribute('aria-invalid', String(!min.validity.valid || reversed))
+      max.setAttribute('aria-invalid', String(!max.validity.valid || reversed))
+      if (!min.validity.valid || !max.validity.valid)
+        error = kind === 'age' ? '年龄请填写非负整数。' : '身高和体重请填写非负数字。'
+      else if (reversed)
+        error = '范围下限不能大于上限。'
+      if (min.value !== '' || max.value !== '')
+        ranges.push({ kind, lower, upper })
+    }
+    rangeError.textContent = error
+    rangeError.hidden = !error
+    rangeClear.disabled = !error && !ranges.length
+    rangeToggle.dataset.active = String(!rangeClear.disabled)
+    rangeToggle.textContent = error ? '范围有误' : ranges.length ? '范围筛选（' + ranges.length + '）' : '范围筛选'
+    return ranges
+  }
+
+  function matchesRange(post, { kind, lower, upper }) {
+    if (kind === 'age') {
+      return agesOf(post).some(tag => {
+        const age = Number.parseInt(tag, 10)
+        return age >= lower && age <= upper
+      })
+    }
+    const measure = bodyMeasure(post, kind)
+    if (!measure) return false
+    let value = Number.parseFloat(measure)
+    if (kind === 'weight' && !measure.endsWith(weightUnit.value))
+      value = weightUnit.value === '斤' ? value * 2 : value / 2
+    return value >= lower && value <= upper
   }
 
   function postUrl(source) {
@@ -1430,7 +1528,10 @@
     scopeSize = items.length
     favoritesView.textContent = favoriteCount ? '收藏夹（' + pack(favoriteCount) + '）' : '收藏夹'
     renderFilterValues(items)
-    shown = items.filter(({post, text}) => matchesFilter(post) && (!needle || text.includes(needle))).map(({post}) => post)
+    const ranges = readRanges()
+    shown = rangeError.hidden ? items.filter(({ post, text }) =>
+      matchesFilter(post) && (!needle || text.includes(needle)) && ranges.every(range => matchesRange(post, range))
+    ).map(({ post }) => post) : []
     rowHeight = []
     offsetsValid = false
     renderedKey = ''
@@ -1463,6 +1564,26 @@
     filter()
   })
   filterValue.addEventListener('change', filter)
+  rangeToggle.addEventListener('click', () => {
+    rangePanel.hidden = !rangePanel.hidden
+    rangeToggle.setAttribute('aria-expanded', String(!rangePanel.hidden))
+    renderWindow()
+  })
+  rangePanel.addEventListener('input', event => {
+    if (event.target instanceof HTMLInputElement) filter()
+  })
+  weightUnit.addEventListener('change', () => {
+    const scale = weightUnit.value === '斤' ? 2 : 0.5
+    for (const input of rangePanel.querySelectorAll('input[id^="weight-"]')) {
+      if (input.value !== '') input.valueAsNumber *= scale
+    }
+    filter()
+  })
+  rangeClear.addEventListener('click', () => {
+    clearRanges()
+    filter()
+    rangeFields[0].min.focus({ preventScroll: true })
+  })
   pageAll.addEventListener('change', () => {
     for (const post of shown) {
       if (pageAll.checked) selected.add(postKey(post))
