@@ -225,7 +225,8 @@
   @keyframes wait-for-image { from, to { visibility: hidden; } }
   @media (prefers-reduced-motion: no-preference) {
     #viewer { animation: image-fade 150ms ease-out; }
-    .shot img.first-load { animation: image-fade 160ms ease-out; }
+    .shot img { transition: opacity 420ms cubic-bezier(.25, .1, .25, 1); }
+    .shot img.pending { opacity: 0; }
   }
   @keyframes image-fade { from { opacity: 0; } to { opacity: 1; } }
   #viewer-count {
@@ -442,7 +443,13 @@
   const viewerCount = document.querySelector('#viewer-count')
   const viewerClose = document.querySelector('#viewer-close')
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
-  const loadedThumbnails = new Set()
+  const thumbnailObserver = window.IntersectionObserver && new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting) continue
+      thumbnailObserver.unobserve(target)
+      target.classList.remove('pending')
+    }
+  }, { root: feed })
   let pendingImage = null
   let displayedFrame = null
   let viewerFade = null
@@ -983,8 +990,6 @@
   function showViewerImage(image) {
     const previous = viewerStage.lastElementChild
     if (previous) {
-      // Finish the incoming layer before dropping its backdrop on a rapid scroll.
-      viewerFade?.finish()
       previous.previousElementSibling?.remove()
       previous.removeAttribute('id')
       previous.setAttribute('aria-hidden', 'true')
@@ -998,7 +1003,7 @@
     const frames = previous
       ? [{ opacity: 0 }, { opacity: 1 }]
       : [{ opacity: 0, transform: 'scale(.98)' }, { opacity: 1, transform: 'scale(1)' }]
-    const fade = image.animate(frames, { duration: previous ? 150 : 180, easing: 'ease-out' })
+    const fade = image.animate(frames, { duration: previous ? 280 : 220, easing: 'ease-in-out' })
     viewerFade = fade
     fade.onfinish = () => {
       previous?.remove()
@@ -1027,6 +1032,9 @@
         try { await image.decode() }
         catch { /* A loaded image can still be rendered by the browser. */ }
       }
+      // Coalesce wheel input while the two visible layers finish blending.
+      if (viewerFade?.finished && !reducedMotion.matches)
+        await viewerFade.finished.catch(() => {})
       if (pendingImage !== image) return
       pendingImage = null
       viewerStatus.textContent = ''
@@ -1138,13 +1146,19 @@
     img.alt = '查看第 ' + (index + 1) + ' 张帖子图片'
     img.loading = 'lazy'
     img.decoding = 'async'
-    img.addEventListener('load', () => {
-      if (!loadedThumbnails.has(image.path)) {
-        loadedThumbnails.add(image.path)
-        img.classList.add('first-load')
-        img.addEventListener('animationend', () => img.classList.remove('first-load'), { once: true })
-      }
-    }, { once: true })
+    if (!reducedMotion.matches) {
+      img.classList.add('pending')
+      img.addEventListener('load', async () => {
+        if (img.decode) {
+          try { await img.decode() }
+          catch { /* The load event already confirmed a usable image. */ }
+        }
+        if (!img.isConnected) return
+        if (thumbnailObserver) thumbnailObserver.observe(img)
+        else img.classList.remove('pending')
+      }, { once: true })
+      img.addEventListener('error', () => img.classList.remove('pending'), { once: true })
+    }
     img.src = image.path
     button.append(img)
     button.addEventListener('click', () => openViewer(post, index))
@@ -1539,19 +1553,40 @@
     }
   }
 
+  function unmountCard(card) {
+    for (const image of card.querySelectorAll('img')) {
+      thumbnailObserver?.unobserve(image)
+      image.removeAttribute('src')
+    }
+    card.remove()
+  }
+
   function mountRange(range) {
     const key = columns + ':' + range.start + ':' + range.end
     if (key === renderedKey)
       return
-    const fragment = document.createDocumentFragment()
-    for (let index = range.start; index < range.end; index++)
-      fragment.append(postCard(shown[index]))
-    for (const image of cardWindow.querySelectorAll('img'))
-      image.removeAttribute('src')
-    cardWindow.replaceChildren(fragment)
+    // Keep overlapping rows connected so decoded images and in-flight fades survive scrolling.
+    if (!renderedKey || range.end <= renderedStart || range.start >= renderedEnd) {
+      while (cardWindow.firstElementChild) unmountCard(cardWindow.firstElementChild)
+      renderedStart = renderedEnd = range.start
+    }
+    while (renderedStart < range.start) {
+      unmountCard(cardWindow.firstElementChild)
+      renderedStart++
+    }
+    while (renderedEnd > range.end) {
+      unmountCard(cardWindow.lastElementChild)
+      renderedEnd--
+    }
+    while (renderedStart > range.start) {
+      renderedStart--
+      cardWindow.prepend(postCard(shown[renderedStart]))
+    }
+    while (renderedEnd < range.end) {
+      cardWindow.append(postCard(shown[renderedEnd]))
+      renderedEnd++
+    }
     renderedKey = key
-    renderedStart = range.start
-    renderedEnd = range.end
   }
 
   function measureRows() {
@@ -1592,9 +1627,7 @@
       renderedKey = ''
       spacer.style.height = '0'
       cardWindow.style.transform = ''
-      for (const image of cardWindow.querySelectorAll('img'))
-        image.removeAttribute('src')
-      cardWindow.replaceChildren()
+      while (cardWindow.firstElementChild) unmountCard(cardWindow.firstElementChild)
       updateStatus()
       return
     }
