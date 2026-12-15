@@ -651,9 +651,9 @@
 
   const phoneRegionOrder = ['中国大陆', '中国香港', '中国澳门']
 
-  function phoneRegion(post) {
-    const tag = (Array.isArray(post.tags) ? post.tags : []).find(item => typeof item === 'string' && item.startsWith('聯繫'))
-    let digits = tag ? tag.replace(/\D/g, '') : ''
+  function phoneRegion(tag) {
+    if (!/^(?:聯繫|联系)/.test(tag)) return ''
+    let digits = tag.replace(/\D/g, '')
     if (digits.startsWith('00'))
       digits = digits.slice(2)
     if (digits.startsWith('853') && digits.length === 11)
@@ -677,6 +677,7 @@
         return cm + 'cm'
     }
     const plain = content.match(/身高[^\d\n]{0,8}(\d{3}(?:[.．]\d+)?)(?!\d)/)
+      || content.match(/(?:^|[^\d.])((?:1[4-9]\d|200)(?:\.\d+)?)\s*(?:cm|厘米)/i)
     if (!plain)
       return ''
     const cm = Number(plain[1].replace('．', '.'))
@@ -684,7 +685,11 @@
   }
 
   function weightOf(content) {
-    const found = content.match(/(?:体重|體重)[^\d\n]{0,8}(\d{2,3}(?:[.．]\d+)?)(?!\d)\s*(斤|kg|公斤|千克)?/i)
+    const spaced = content.match(/(?:体重|體重)[^\d\n]{0,8}(\d{1,2})[ \t]+(\d)\s*(斤|kg|公斤|千克)/i)
+    if (spaced)
+      content = content.replace(spaced[0], '体重' + spaced[1] + spaced[2] + spaced[3])
+    const found = content.match(/(?:体重|體重)[^\d\n]{0,8}(\d{2,3}(?:[.．]\d+)?)(?!\d|\s*(?:cm|厘米))\s*(斤|kg|公斤|千克)?/i)
+      || content.match(/(?:^|[^\d.])(\d{2,3}(?:\.\d+)?)\s*(斤|kg|公斤|千克)/i)
     if (!found)
       return ''
     const number = Number(found[1].replace('．', '.'))
@@ -699,7 +704,7 @@
   }
 
   function bodyMeasure(post, kind) {
-    const content = typeof post.content === 'string' ? post.content : ''
+    const content = typeof post.content === 'string' ? post.content.normalize('NFKC') : ''
     return kind === 'height' ? heightOf(content) : weightOf(content)
   }
 
@@ -710,13 +715,16 @@
   }
 
   function agesOf(post) {
-    return tagList(post).filter((tag) => {
+    const tags = tagList(post).filter((tag) => {
       const match = /^(\d{1,3})[岁歲]$/.exec(tag)
       if (!match)
         return false
       const age = Number(match[1])
       return age >= 16 && age <= 60
     })
+    if (tags.length) return tags
+    const age = Number(/年[龄齡]\s*[:：]?\s*(\d{2})(?!\d)/.exec(post.content)?.[1])
+    return age >= 16 && age <= 60 ? [age + '歲'] : []
   }
 
   function householdsOf(post) {
@@ -728,6 +736,8 @@
 
   function cupOf(post) {
     const content = typeof post.content === 'string' ? post.content : ''
+    const letter = content.match(/(?:胸围|胸圍|罩杯)[ \t\u00a0:：]*([A-H])(?![a-z])/i)
+    if (letter) return letter[1].toUpperCase()
     const labeled = content.match(/(?:胸围|胸圍|罩杯)[^\n]{0,16}?(\d{2,3})\s*([A-Ha-h])/)
     const bare = labeled ? null : content.match(/(?:^|[^\d])(\d{2})\s*([A-Ha-h])\s*(?:罩杯|杯)/)
     const match = labeled || bare
@@ -739,15 +749,14 @@
     return match[2].toUpperCase()
   }
 
-  function durationOf(post) {
+  function durationsOf(post) {
     const content = typeof post.content === 'string' ? post.content : ''
-    const match = content.match(/(?:时长|時長)[^\d\n]{0,8}(\d{2,3})/)
-    if (!match)
-      return ''
-    const minutes = Number(match[1])
-    if (minutes < 20 || minutes > 180)
-      return ''
-    return minutes + '分钟'
+    const values = []
+    for (const match of content.matchAll(/(?:时长|時長)[^\d\n]{0,8}(\d{2,3})(?!\d)|(?:^|[^\d.])(\d{2,3})\s*分[钟鐘]/g)) {
+      const minutes = Number(match[1] ?? match[2])
+      if (minutes >= 20 && minutes <= 180) values.push(minutes + '分钟')
+    }
+    return values
   }
 
   function hasVideo(post) {
@@ -761,50 +770,25 @@
     return /(?:电报|電報|telegram|飛機號|飞机号|(?:^|[^\w])TG(?=[^\w]|$))[^\n]{0,20}(?:@\s*)?[A-Za-z][A-Za-z0-9_]{3,}/i.test(text)
   }
 
-  function filterValues(kind, items) {
-    const values = new Set()
-    for (const { post } of items) {
-      if (kind === 'site') {
-        for (const source of post.sources)
-          values.add(source.site)
-      }
-      else if (kind === 'place') {
-        for (const place of Array.isArray(post.places) ? post.places : [])
-          if (place) values.add(place)
-      }
-      else if (kind === 'phone') {
-        const region = phoneRegion(post)
-        if (region) values.add(region)
-      }
-      else if (kind === 'height' || kind === 'weight') {
-        const measure = bodyMeasure(post, kind)
-        if (measure) values.add(measure)
-      }
-      else if (kind === 'age') {
-        for (const age of agesOf(post))
-          values.add(age)
-      }
-      else if (kind === 'date') {
-        const day = postedOn(post)
-        if (day) values.add(day)
-      }
-      else if (kind === 'household') {
-        for (const price of householdsOf(post))
-          values.add(price)
-      }
-      else if (kind === 'cup') {
-        const cup = cupOf(post)
-        if (cup) values.add(cup)
-      }
-      else if (kind === 'duration') {
-        const duration = durationOf(post)
-        if (duration) values.add(duration)
-      }
-      else if (kind === 'video')
-        values.add(hasVideo(post) ? '有' : '无')
-      else if (kind === 'telegram')
-        values.add(hasTelegram(post) ? '有' : '无')
+  function postFilterValues(kind, post) {
+    switch (kind) {
+      case 'site': return post.sources.map(source => source.site)
+      case 'place': return placeList(post)
+      case 'phone': return tagList(post).map(phoneRegion).filter(Boolean)
+      case 'height':
+      case 'weight': return [bodyMeasure(post, kind)].filter(Boolean)
+      case 'age': return agesOf(post)
+      case 'date': return [postedOn(post)].filter(Boolean)
+      case 'household': return householdsOf(post)
+      case 'cup': return [cupOf(post)].filter(Boolean)
+      case 'duration': return durationsOf(post)
+      case 'video': return [hasVideo(post) ? '有' : '无']
+      case 'telegram': return [hasTelegram(post) ? '有' : '无']
+      default: return []
     }
+  }
+
+  function sortedFilterValues(kind, values) {
     if (kind === 'height' || kind === 'weight')
       return [...values].sort(compareMeasures)
     if (kind === 'date')
@@ -860,7 +844,15 @@
       filterValue.disabled = true
       return
     }
-    const values = filterValues(kind, items)
+    const candidates = new Set()
+    let hasUnknown = false
+    for (const item of items) {
+      const fields = postFilterValues(kind, item.post)
+      if (!fields.length) hasUnknown = true
+      for (const field of fields) candidates.add(field)
+    }
+    const values = sortedFilterValues(kind, candidates)
+    if (hasUnknown) values.push('未识别')
     for (const value of values) {
       const option = document.createElement('option')
       option.value = value
@@ -883,29 +875,17 @@
     const value = filterValue.value
     if (!kind || !value)
       return true
-    if (kind === 'site')
-      return post.sources.some(source => source.site === value)
-    if (kind === 'place')
-      return Array.isArray(post.places) && post.places.includes(value)
-    if (kind === 'phone')
-      return phoneRegion(post) === value
-    if (kind === 'height' || kind === 'weight')
-      return bodyMeasure(post, kind) === value
+    const fields = postFilterValues(kind, post)
+    if (!fields.length) return value === '未识别'
     if (kind === 'age')
-      return agesOf(post).includes(value)
-    if (kind === 'date')
-      return postedOn(post) === value
-    if (kind === 'household')
-      return householdsOf(post).includes(value)
-    if (kind === 'cup')
-      return cupOf(post) === value
-    if (kind === 'duration')
-      return durationOf(post) === value
-    if (kind === 'video')
-      return (hasVideo(post) ? '有' : '无') === value
-    if (kind === 'telegram')
-      return (hasTelegram(post) ? '有' : '无') === value
-    return true
+      return fields.some(age => Number.parseInt(age, 10) === Number.parseInt(value, 10))
+    if (kind === 'weight')
+      return weightInKg(fields[0]) === weightInKg(value)
+    return fields.includes(value)
+  }
+
+  function weightInKg(measure) {
+    return Number.parseFloat(measure) / (measure.endsWith('斤') ? 2 : 1)
   }
 
   function clearRanges() {
@@ -948,9 +928,9 @@
     }
     const measure = bodyMeasure(post, kind)
     if (!measure) return false
-    let value = Number.parseFloat(measure)
-    if (kind === 'weight' && !measure.endsWith(weightUnit.value))
-      value = weightUnit.value === '斤' ? value * 2 : value / 2
+    const value = kind === 'weight'
+      ? weightInKg(measure) * (weightUnit.value === '斤' ? 2 : 1)
+      : Number.parseFloat(measure)
     return value >= lower && value <= upper
   }
 
