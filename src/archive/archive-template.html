@@ -856,19 +856,26 @@
     all.value = ''
     all.textContent = '全部'
     filterValue.append(all)
-    filterValue.disabled = !kind
-    if (!kind)
+    if (!kind) {
+      filterValue.disabled = true
       return
-    for (const value of filterValues(kind, items)) {
+    }
+    const values = filterValues(kind, items)
+    for (const value of values) {
       const option = document.createElement('option')
       option.value = value
       option.textContent = value
       filterValue.append(option)
     }
-    // Keep the filter active even after the last matching post is deleted.
-    if (previous && ![...filterValue.options].some(option => option.value === previous))
-      filterValue.add(new Option(previous, previous))
+    // Keep the active condition after its last match disappears, but hide it from the menu.
+    if (previous && !values.includes(previous)) {
+      const current = new Option(previous, previous)
+      current.hidden = true
+      current.disabled = true
+      filterValue.add(current)
+    }
     filterValue.value = previous
+    filterValue.disabled = !previous && !values.length
   }
 
   function matchesFilter(post) {
@@ -1636,20 +1643,23 @@
 
   function refreshShown(resetSelection) {
     const needle = search.value.trim().toLocaleLowerCase()
+    const ranges = readRanges()
+    const validRanges = rangeError.hidden
     const items = []
     let favoriteCount = 0
+    scopeSize = 0
     for (const item of searchable) {
       const favorite = item.sourceKeys.some(key => favoriteKeys.has(key))
       if (favorite) favoriteCount++
-      if (favorite === showingFavorites) items.push(item)
+      if (favorite !== showingFavorites) continue
+      scopeSize++
+      if (!validRanges || (needle && !item.text.includes(needle))) continue
+      if (ranges.every(range => matchesRange(item.post, range))) items.push(item)
     }
-    scopeSize = items.length
     favoritesView.textContent = favoriteCount ? '收藏夹（' + pack(favoriteCount) + '）' : '收藏夹'
+    // Build alternatives before applying the exact value so users can switch between matches.
     renderFilterValues(items)
-    const ranges = readRanges()
-    shown = rangeError.hidden ? items.filter(({ post, text }) =>
-      matchesFilter(post) && (!needle || text.includes(needle)) && ranges.every(range => matchesRange(post, range))
-    ).map(({ post }) => post) : []
+    shown = items.filter(({ post }) => matchesFilter(post)).map(({ post }) => post)
     rowHeight = []
     offsetsValid = false
     renderedKey = ''
