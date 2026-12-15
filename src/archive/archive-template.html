@@ -470,7 +470,6 @@
   let favoritesLoad = null
   let savingFavorite = false
   let renderedStart = 0
-  let renderedEnd = 0
   const cardGap = 15
   const estimatedRowHeight = 960
   const overscanRows = 2
@@ -485,6 +484,7 @@
   const collapsed = new Set()
   const spacer = document.createElement('div')
   const cardWindow = document.createElement('div')
+  const cardPosts = new WeakMap()
   cardWindow.id = 'post-window'
   gallery.append(spacer, cardWindow)
   const selected = new Set()
@@ -1206,6 +1206,7 @@
   function postCard(post) {
     const key = postKey(post)
     const article = element('article')
+    cardPosts.set(article, post)
     article.dataset.key = key
     article.dataset.selected = String(selected.has(key))
     const images = post.images.filter(image => image.path)
@@ -1565,27 +1566,20 @@
     const key = columns + ':' + range.start + ':' + range.end
     if (key === renderedKey)
       return
-    // Keep overlapping rows connected so decoded images and in-flight fades survive scrolling.
-    if (!renderedKey || range.end <= renderedStart || range.start >= renderedEnd) {
-      while (cardWindow.firstElementChild) unmountCard(cardWindow.firstElementChild)
-      renderedStart = renderedEnd = range.start
+    // Filtering and moving favorites preserve archive order, even when row indices shift.
+    const posts = shown.slice(range.start, range.end)
+    const visiblePosts = new Set(posts)
+    for (const card of [...cardWindow.children]) {
+      if (!visiblePosts.has(cardPosts.get(card))) unmountCard(card)
     }
-    while (renderedStart < range.start) {
-      unmountCard(cardWindow.firstElementChild)
-      renderedStart++
+    let next = cardWindow.firstElementChild
+    for (const post of posts) {
+      if (next && cardPosts.get(next) === post)
+        next = next.nextElementSibling
+      else
+        cardWindow.insertBefore(postCard(post), next)
     }
-    while (renderedEnd > range.end) {
-      unmountCard(cardWindow.lastElementChild)
-      renderedEnd--
-    }
-    while (renderedStart > range.start) {
-      renderedStart--
-      cardWindow.prepend(postCard(shown[renderedStart]))
-    }
-    while (renderedEnd < range.end) {
-      cardWindow.append(postCard(shown[renderedEnd]))
-      renderedEnd++
-    }
+    renderedStart = range.start
     renderedKey = key
   }
 
@@ -1623,7 +1617,6 @@
   function renderWindow() {
     if (!shown.length) {
       renderedStart = 0
-      renderedEnd = 0
       renderedKey = ''
       spacer.style.height = '0'
       cardWindow.style.transform = ''
@@ -1672,11 +1665,19 @@
     favoritesView.textContent = favoriteCount ? '收藏夹（' + pack(favoriteCount) + '）' : '收藏夹'
     // Build alternatives before applying the exact value so users can switch between matches.
     renderFilterValues(items)
-    shown = items.filter(({ post }) => matchesFilter(post)).map(({ post }) => post)
-    rowHeight = []
+    const filtered = items.filter(({ post }) => matchesFilter(post)).map(({ post }) => post)
+    let unchanged = 0
+    if (!resetSelection) {
+      while (unchanged < filtered.length && filtered[unchanged] === shown[unchanged])
+        unchanged++
+    }
+    if (unchanged !== shown.length || unchanged !== filtered.length)
+      rowHeight.length = Math.min(rowHeight.length, Math.floor(unchanged / columns))
+    shown = filtered
     offsetsValid = false
     renderedKey = ''
     if (resetSelection) {
+      while (cardWindow.firstElementChild) unmountCard(cardWindow.firstElementChild)
       selected.clear()
       collapsed.clear()
       feed.scrollTop = 0
