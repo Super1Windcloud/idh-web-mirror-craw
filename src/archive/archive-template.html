@@ -193,7 +193,7 @@
     .spinner { animation: none; }
   }
   .gallery { margin-top: 12px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-  .gallery button.shot { border-radius: 6px; overflow: hidden; }
+  .gallery button.shot { border-radius: 6px; overflow: hidden; background: var(--accent-soft); }
   .gallery img { aspect-ratio: 1; object-fit: cover; display: block; width: 100%; border-radius: 6px; background: var(--accent-soft); }
   #viewer {
     position: fixed;
@@ -201,8 +201,11 @@
     z-index: 25;
     background: #000;
     cursor: zoom-out;
+    overflow: hidden;
   }
   #viewer img {
+    position: absolute;
+    inset: 0;
     display: block;
     width: 100%;
     height: 100%;
@@ -210,6 +213,21 @@
     background: #000;
     pointer-events: none;
   }
+  #viewer-status {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: #fff;
+    pointer-events: none;
+  }
+  #viewer-status[data-loading] { animation: wait-for-image 180ms; }
+  @keyframes wait-for-image { from, to { visibility: hidden; } }
+  @media (prefers-reduced-motion: no-preference) {
+    #viewer { animation: image-fade 150ms ease-out; }
+    .shot img.first-load { animation: image-fade 160ms ease-out; }
+  }
+  @keyframes image-fade { from { opacity: 0; } to { opacity: 1; } }
   #viewer-count {
     position: absolute;
     left: 50%;
@@ -356,7 +374,8 @@
   </div>
 </main>
 <div id="viewer" hidden role="dialog" aria-modal="true" aria-label="图片预览">
-  <img id="viewer-image" alt="">
+  <div id="viewer-stage"></div>
+  <div id="viewer-status" role="status"></div>
   <p id="viewer-count"></p>
   <button type="button" id="viewer-close">关闭</button>
 </div>
@@ -418,9 +437,16 @@
   let dialogResolver = null
   const pageMain = document.querySelector('#main')
   const viewer = document.querySelector('#viewer')
-  const viewerImage = document.querySelector('#viewer-image')
+  const viewerStage = document.querySelector('#viewer-stage')
+  const viewerStatus = document.querySelector('#viewer-status')
   const viewerCount = document.querySelector('#viewer-count')
   const viewerClose = document.querySelector('#viewer-close')
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+  const loadedThumbnails = new Set()
+  let pendingImage = null
+  let displayedFrame = null
+  let viewerFade = null
+  let closingViewer = false
   let viewerFrames = []
   let viewerIndex = 0
   let viewerWheel = 0
@@ -967,12 +993,74 @@
     return (Array.isArray(post.images) ? post.images : []).filter(image => image && image.path)
   }
 
+  function showViewerImage(image) {
+    const previous = viewerStage.lastElementChild
+    if (previous) {
+      // Finish the incoming layer before dropping its backdrop on a rapid scroll.
+      viewerFade?.finish()
+      previous.previousElementSibling?.remove()
+      previous.removeAttribute('id')
+      previous.setAttribute('aria-hidden', 'true')
+    }
+    image.id = 'viewer-image'
+    viewerStage.append(image)
+    if (reducedMotion.matches || !image.animate) {
+      previous?.remove()
+      return
+    }
+    const frames = previous
+      ? [{ opacity: 0 }, { opacity: 1 }]
+      : [{ opacity: 0, transform: 'scale(.98)' }, { opacity: 1, transform: 'scale(1)' }]
+    const fade = image.animate(frames, { duration: previous ? 150 : 180, easing: 'ease-out' })
+    viewerFade = fade
+    fade.onfinish = () => {
+      previous?.remove()
+      if (viewerFade === fade) viewerFade = null
+    }
+  }
+
   function renderViewer() {
     const frame = viewerFrames[viewerIndex]
-    viewerImage.src = frame.path
-    viewerImage.alt = '第 ' + (frame.imageIndex + 1) + ' 张，共 ' + frame.imageCount + ' 张'
-    viewerCount.textContent = (frame.imageIndex + 1) + ' / ' + frame.imageCount
-    followViewerPost(frame.key)
+    if (pendingImage) {
+      pendingImage.removeAttribute('src')
+      pendingImage = null
+    }
+    if (frame === displayedFrame) return
+    const image = new Image()
+    pendingImage = image
+    const count = (frame.imageIndex + 1) + ' / ' + frame.imageCount
+    image.decoding = 'async'
+    image.alt = '第 ' + (frame.imageIndex + 1) + ' 张，共 ' + frame.imageCount + ' 张'
+    if (!displayedFrame) {
+      viewerStatus.dataset.loading = ''
+      viewerStatus.textContent = '加载中…'
+    }
+    image.onload = async () => {
+      if (image.decode) {
+        try { await image.decode() }
+        catch { /* A loaded image can still be rendered by the browser. */ }
+      }
+      if (pendingImage !== image) return
+      pendingImage = null
+      viewerStatus.textContent = ''
+      delete viewerStatus.dataset.loading
+      showViewerImage(image)
+      viewerCount.textContent = count
+      if (displayedFrame?.key !== frame.key) followViewerPost(frame.key)
+      displayedFrame = frame
+    }
+    image.onerror = () => {
+      if (pendingImage !== image) return
+      pendingImage = null
+      displayedFrame = null
+      viewerFade?.cancel()
+      viewerFade = null
+      viewerStage.replaceChildren()
+      viewerCount.textContent = count
+      delete viewerStatus.dataset.loading
+      viewerStatus.textContent = '图片加载失败'
+    }
+    image.src = frame.path
   }
 
   function followViewerPost(key) {
@@ -991,16 +1079,17 @@
   }
 
   function openViewer(post, index) {
-    if (document.body.dataset.busy === 'true')
+    if (!viewer.hidden || document.body.dataset.busy === 'true')
       return
     const frames = []
     let start = -1
     for (const item of shown) {
       const images = postImages(item)
+      const key = postKey(item)
       for (let imageIndex = 0; imageIndex < images.length; imageIndex++) {
         if (start < 0 && item === post && imageIndex === index)
           start = frames.length
-        frames.push({ path: images[imageIndex].path, imageIndex, imageCount: images.length, key: postKey(item) })
+        frames.push({ path: images[imageIndex].path, imageIndex, imageCount: images.length, key })
       }
     }
     if (start < 0) {
@@ -1021,13 +1110,28 @@
     viewerClose.focus()
   }
 
-  function closeViewer() {
-    if (viewer.hidden)
+  async function closeViewer() {
+    if (viewer.hidden || closingViewer)
       return
-    viewer.hidden = true
-    viewerImage.removeAttribute('src')
+    closingViewer = true
+    pendingImage?.removeAttribute('src')
+    pendingImage = null
     viewerFrames = []
     viewerWheel = 0
+    if (viewer.animate && !reducedMotion.matches) {
+      const fade = viewer.animate([{ opacity: getComputedStyle(viewer).opacity }, { opacity: 0 }], { duration: 120, easing: 'ease-in' })
+      try { await fade.finished }
+      catch { /* Closing still releases the viewer after animation cancellation. */ }
+    }
+    viewer.hidden = true
+    viewerFade?.cancel()
+    viewerFade = null
+    viewerStage.replaceChildren()
+    viewerStatus.textContent = ''
+    delete viewerStatus.dataset.loading
+    viewerCount.textContent = ''
+    displayedFrame = null
+    closingViewer = false
     delete document.body.dataset.viewer
     syncPageLock()
   }
@@ -1044,10 +1148,17 @@
     const button = element('button', '', className ? className + ' shot' : 'shot')
     button.type = 'button'
     const img = element('img')
-    img.src = image.path
     img.alt = '查看第 ' + (index + 1) + ' 张帖子图片'
     img.loading = 'lazy'
     img.decoding = 'async'
+    img.addEventListener('load', () => {
+      if (!loadedThumbnails.has(image.path)) {
+        loadedThumbnails.add(image.path)
+        img.classList.add('first-load')
+        img.addEventListener('animationend', () => img.classList.remove('first-load'), { once: true })
+      }
+    }, { once: true })
+    img.src = image.path
     button.append(img)
     button.addEventListener('click', () => openViewer(post, index))
     return button
