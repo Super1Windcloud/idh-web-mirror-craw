@@ -264,9 +264,10 @@ export async function pruneDeletedPostRows(
   return removed;
 }
 
-export async function pruneDeletedContentKeys(
+export async function auditAndPruneDeletedRecords<T extends { detailCopies: number; jsonlCopies: number }>(
   archiveDir: string,
-): Promise<DeletedContentKeyAudit> {
+  cleanup: (kept: DeletedPost[], matches: TombstoneSelection["matchingDetails"]) => Promise<T>,
+) {
   const filePath = path.join(archiveDir, DELETED_POSTS_FILE);
   const lines: string[] = [];
   const records = await readDeletedPostFile(filePath, lines);
@@ -277,17 +278,23 @@ export async function pruneDeletedContentKeys(
   };
   const known = selection.keys.size ? await collectArchiveContentKeys(archiveDir, selection) : new Map<string, Set<string>>();
   const audit = auditDeletedContentKeys(records, known);
-  for (const { file, id, key } of selection.matchingDetails) {
-    // Recheck confirmed copies at removal time, including a file replaced since the audit.
-    if (await readDetailKey(file, id, key) !== key) continue;
-    await fs.rm(insideArchive(archiveDir, file));
-    audit.detailCopies++;
+  const result = await cleanup(audit.kept, selection.matchingDetails);
+  if (audit.removed.length) {
+    await writeAtomic(filePath, lines.length === 0 ? "" : `${lines.join("\n")}\n`);
+    audit.rewritten = true;
   }
-  audit.jsonlCopies = await pruneDeletedPostRows(archiveDir, audit.kept);
-  if (audit.removed.length === 0) return audit;
-  await writeAtomic(
-    filePath,
-    lines.length === 0 ? "" : `${lines.join("\n")}\n`,
-  );
-  return { ...audit, rewritten: true };
+  return { ...audit, ...result };
+}
+
+export async function pruneDeletedContentKeys(archiveDir: string): Promise<DeletedContentKeyAudit> {
+  return auditAndPruneDeletedRecords(archiveDir, async (kept, matches) => {
+    let detailCopies = 0;
+    for (const { file, id, key } of matches) {
+      // Recheck confirmed copies at removal time, including a file replaced since the audit.
+      if (await readDetailKey(file, id, key) !== key) continue;
+      await fs.rm(insideArchive(archiveDir, file));
+      detailCopies++;
+    }
+    return { detailCopies, jsonlCopies: await pruneDeletedPostRows(archiveDir, kept) };
+  });
 }

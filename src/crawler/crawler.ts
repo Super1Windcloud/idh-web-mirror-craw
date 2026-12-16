@@ -159,7 +159,7 @@ interface TopicRecord {
 interface MediaItem {
   url: string
   filePath: string
-  sourceId: string | number
+  sources: Map<string, { sourceId: number, contentKey: string }>
 }
 
 export interface PostImageRecord {
@@ -544,7 +544,7 @@ export class SiteCrawler {
     const images = new Map<string, PostImageRecord['images'][number]>()
     for (const value of Array.isArray(row.media) ? row.media : []) {
       const normalized = normalizeMediaValue(value)
-      const task = normalized ? this.enqueueImage(normalized, row.id) : undefined
+      const task = normalized ? this.enqueueImage(normalized, row.id, key) : undefined
       if (task)
         images.set(task.url, { url: task.url, path: path.relative(this.opts.outDir, task.filePath) })
     }
@@ -950,14 +950,15 @@ export class SiteCrawler {
       }
       const marked = match[2]
       if (this.opts.downloadMedia && this.publicDetail(saved) && Array.isArray(saved.media)) {
+        const version = marked ?? contentKey(saved)
         const deleted = this.deletionRecords(id).some(record => record.contentKey
-          ? record.contentKey === (marked ?? contentKey(saved))
+          ? record.contentKey === version
           : !marked)
         if (!deleted) {
           for (const value of saved.media) {
             const url = normalizeMediaValue(value)
             if (url)
-              this.enqueueImage(url, id)
+              this.enqueueImage(url, id, version)
           }
         }
       }
@@ -1065,13 +1066,14 @@ export class SiteCrawler {
   }
 
   private enqueuePostMedia(post: PostDetail): void {
+    const version = contentKey(post)
     for (const value of Array.isArray(post.media) ? post.media : []) {
       const normalized = normalizeMediaValue(value)
-      if (normalized) this.enqueueImage(normalized, post.id)
+      if (normalized) this.enqueueImage(normalized, post.id, version)
     }
   }
 
-  private enqueueImage(rawUrl: string, sourceId: number): MediaItem | undefined {
+  private enqueueImage(rawUrl: string, sourceId: number, version: string): MediaItem | undefined {
     let url: URL
     try {
       url = new URL(rawUrl, `https://${this.host}/`)
@@ -1082,15 +1084,15 @@ export class SiteCrawler {
     if (!/^https?:$/.test(url.protocol) || isVideoPath(url))
       return
     const key = url.toString()
-    const existing = this.mediaSeen.get(key)
-    if (existing)
-      return existing
-    this.stats.mediaDiscovered++
-
     const filePath = path.join(this.mediaDir, mediaRelativePath(url, this.host))
-    const task = { url: key, filePath, sourceId }
-    this.mediaSeen.set(key, task)
-    this.mediaTasks.push(task)
+    let task = this.mediaSeen.get(key)
+    if (!task) {
+      task = { url: key, filePath, sources: new Map() }
+      this.mediaSeen.set(key, task)
+      this.mediaTasks.push(task)
+      this.stats.mediaDiscovered++
+    }
+    task.sources.set(`${sourceId}#${version}`, { sourceId, contentKey: version })
     return task
   }
 
@@ -1120,14 +1122,16 @@ export class SiteCrawler {
         const { bytes, contentType } = await this.http.downloadTo(task.url, this.outputPath(task.filePath), true, this.opts.incremental)
         this.stats.mediaDownloaded++
         this.stats.downloadedBytes += bytes
-        await this.mediaFile.append({
-          url: task.url,
-          path: path.relative(this.baseDir, task.filePath),
-          kind: 'image',
-          sourceId: task.sourceId,
-          bytes,
-          contentType,
-        })
+        for (const source of task.sources.values()) {
+          await this.mediaFile.append({
+            url: task.url,
+            path: path.relative(this.baseDir, task.filePath),
+            kind: 'image',
+            ...source,
+            bytes,
+            contentType,
+          })
+        }
       }
       catch (error) {
         this.stats.mediaFailed++

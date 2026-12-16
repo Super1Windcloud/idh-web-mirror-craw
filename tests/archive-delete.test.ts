@@ -5,6 +5,8 @@ import { expect, test, vi } from 'vitest'
 import { archiveBuilderStamp, ArchiveBuilderStaleError } from '../src/archive/archive-builder-stamp.ts'
 import { deleteArchivePosts, publishIncrementalArchive } from '../src/archive/archive.ts'
 import { cleanupDeleted } from '../src/archive/cleanup-deleted.ts'
+import { runScheduledAudit } from '../src/schedule/schedule-deleted-content-key.ts'
+import { crawlWorkDir } from '../src/crawler/staged-files.ts'
 import type { CrawlOptions } from '../src/crawler/crawler.ts'
 import { readDeletedPostKeys, recordDeletedPosts } from '../src/posts/deleted-posts.ts'
 import { contentKey } from '../src/posts/post-list-change.ts'
@@ -37,6 +39,112 @@ async function fixture(): Promise<string> {
   await fs.writeFile(path.join(root, 'index.html'), '<html></html>')
   return root
 }
+
+test.each(['interactive', 'scheduled'])('%s deletion removes only the old version media and its manifest entries', async mode => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'version-media-'))
+  const site = 'fixture.example'
+  const dir = path.join(root, site)
+  const media = path.join(dir, 'media')
+  const details = path.join(dir, 'api', 'posts')
+  const old = { id: 7, content: 'old', media: ['/old.jpg', '/legacy.jpg', '/shared.jpg'] }
+  const live = { id: 7, content: 'new', media: ['/new.jpg', '/shared.jpg'] }
+  const source = { site, id: 7, contentKey: contentKey(old) }
+  const manifest = path.join(dir, 'media-manifest.jsonl')
+  try {
+    await fs.mkdir(media, { recursive: true })
+    await fs.mkdir(details, { recursive: true })
+    const rows = []
+    for (const post of [old, live]) {
+      for (const url of post.media) {
+        await fs.writeFile(path.join(media, url.slice(1)), 'image')
+        rows.push(JSON.stringify({ sourceId: 7, kind: 'image', path: 'media' + url, url,
+          contentKey: url === '/legacy.jpg' ? undefined : contentKey(post) }))
+      }
+    }
+    await fs.writeFile(manifest, rows.join('\n') + '\n')
+    await fs.writeFile(path.join(details, 'post_7_' + contentKey(live) + '.json'), JSON.stringify({ result: live }))
+    const original = path.join(details, 'post_7.json')
+    if (mode === 'interactive') await fs.writeFile(original, JSON.stringify({ result: old }))
+    await publishIncrementalArchive([site], { outDir: root, archiveRoot: root, log: () => {} } as CrawlOptions)
+    if (mode === 'interactive') await deleteArchivePosts(root, [source])
+    else {
+      await fs.writeFile(original, JSON.stringify({ result: old }))
+      await recordDeletedPosts(root, [source])
+      await runScheduledAudit(root)
+    }
+    expect((await fs.readdir(media)).sort()).toEqual(['new.jpg', 'shared.jpg'])
+    expect(await fs.readFile(manifest, 'utf8')).toBe(rows.slice(3).join('\n') + '\n')
+    await expect(fs.access(original)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await cleanupDeleted(root, false)).toMatchObject({ mediaFiles: 0, manifestRows: 0 })
+  }
+  finally { await fs.rm(root, { recursive: true, force: true }) }
+})
+
+test('scheduled sweep clears untracked images and stale manifest rows, preserving cache and index references', async () => {
+  const root = await fixture()
+  const dir = path.join(root, 'idh166.com')
+  const media = path.join(dir, 'media')
+  const manifest = path.join(dir, 'media-manifest.jsonl')
+  try {
+    await deleteArchivePosts(root, [{ site: 'idh166.com', id: 1 }])
+    await fs.mkdir(path.join(media, 'nested'))
+    await fs.writeFile(path.join(media, 'nested', 'gone.jpeg_public'), 'gone')
+    await fs.writeFile(path.join(media, 'cached.png'), 'cached')
+    await fs.writeFile(path.join(media, 'keep.txt'), 'not a download')
+    await fs.writeFile(path.join(dir, 'api', 'list_lastPostNew_p1.json'), JSON.stringify({ result: { data: [{ id: 9, media: ['/cached.png'] }] } }))
+    await fs.appendFile(manifest, '{"kind":"image","sourceId":2,"path":"media/missing.jpg","url":"/missing.jpg"}\n')
+    expect(await cleanupDeleted(root, false)).toMatchObject({ orphanFiles: 1, staleManifestRows: 1 })
+    expect(await fs.readFile(path.join(media, 'nested', 'gone.jpeg_public'), 'utf8')).toBe('gone')
+    await runScheduledAudit(root)
+    expect(await fs.readdir(path.join(media, 'nested'))).toEqual([])
+    expect((await fs.readdir(media)).sort()).toEqual(['cached.png', 'keep.txt', 'nested', 'shared.jpg'])
+    expect(await fs.readFile(manifest, 'utf8')).not.toContain('missing.jpg')
+    expect(await cleanupDeleted(root, true)).toMatchObject({ mediaFiles: 0, manifestRows: 0 })
+  }
+  finally { await fs.rm(root, { recursive: true, force: true }) }
+})
+
+test('sweep refuses an inconsistent page, a pending installation or a damaged source', async () => {
+  const root = await fixture()
+  const work = crawlWorkDir(root)
+  const orphan = path.join(root, 'idh166.com', 'media', 'orphan.jpg')
+  try {
+    await fs.writeFile(orphan, 'keep until verified')
+    await expect(runScheduledAudit(root)).rejects.toThrow('HTML')
+    await deleteArchivePosts(root, [{ site: 'idh166.com', id: 1 }])
+    const ready = path.join(work, 'ready.json')
+    await fs.writeFile(ready, '{}')
+    await expect(runScheduledAudit(root)).rejects.toThrow('尚未提交')
+    await fs.unlink(ready)
+    await fs.writeFile(path.join(root, 'idh166.com', 'posts.jsonl'), '{"id":')
+    await expect(cleanupDeleted(root, true)).rejects.toThrow('Invalid JSONL')
+    expect(await fs.readFile(orphan, 'utf8')).toBe('keep until verified')
+  }
+  finally {
+    await fs.rm(root, { recursive: true, force: true })
+    await fs.rm(work, { recursive: true, force: true })
+  }
+})
+
+test('an interrupted manifest rewrite can resume without losing the surviving image', async () => {
+  const root = await fixture()
+  const manifest = path.join(root, 'idh166.com', 'media-manifest.jsonl')
+  const rename = fs.rename
+  try {
+    await deleteArchivePosts(root, [{ site: 'idh166.com', id: 1 }])
+    await fs.appendFile(manifest, '{"path":"media/missing.jpg","sourceId":2,"kind":"image"}\n')
+    const fail = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (to === manifest) throw new Error('locked manifest')
+      await rename(from, to)
+    })
+    try { await expect(runScheduledAudit(root)).rejects.toThrow('locked manifest') }
+    finally { fail.mockRestore() }
+    expect(await fs.readFile(manifest, 'utf8')).toContain('missing.jpg')
+    expect((await runScheduledAudit(root)).residue.staleManifestRows).toBe(1)
+    expect(await fs.readFile(path.join(root, 'idh166.com', 'media', 'shared.jpg'), 'utf8')).toBe('shared')
+  }
+  finally { await fs.rm(root, { recursive: true, force: true }) }
+})
 
 test('deleteArchivePosts removes the source record, detail, private image, and page entry', async () => {
   const root = await fixture()

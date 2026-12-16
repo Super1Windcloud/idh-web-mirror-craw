@@ -109,6 +109,29 @@ test.each([true, false])('only body images are downloaded and original version f
   await expect(fs.access(path.join(site, 'users.jsonl'))).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
+test('one image download records both version owners and survives deletion of one source', async () => {
+  const options = await fixture()
+  const root = await pinArchiveRoot(options.outDir)
+  const other = { ...post, id: 8, content: 'independent source' }
+  const fetch = mockSite(page => Response.json({ code: 0, result: { data: page === 1 ? [post, other] : [] } }))
+  const fallback = fetch.getMockImplementation()!
+  fetch.mockImplementation(async input => {
+    const url = new URL(input)
+    if (url.pathname.endsWith('/post/detail') && url.searchParams.get('id') === '8')
+      return Response.json({ code: 0, result: other })
+    return fallback(input)
+  })
+  const [report] = await crawlAndPublish([host], options)
+  expect(report.media.downloaded).toBe(1)
+  const file = path.join(root, host, 'media-manifest.jsonl')
+  const owners = async () => (await fs.readFile(file, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+  expect(await owners()).toEqual(expect.arrayContaining([post, other].map(row =>
+    expect.objectContaining({ sourceId: row.id, contentKey: contentKey(row) }))))
+  await deleteArchivePosts(root, [{ site: host, id: post.id, contentKey: contentKey(post) }])
+  expect(await owners()).toMatchObject([{ sourceId: other.id, contentKey: contentKey(other) }])
+  expect(await fs.readFile(path.join(root, host, 'media', 'picture.jpg'), 'utf8')).toBe('image')
+})
+
 test('replaying a legacy stage installs posts without restoring comments, profiles or unrelated media', async () => {
   const { outDir } = await fixture()
   const stage = path.join(outDir, 'stage')

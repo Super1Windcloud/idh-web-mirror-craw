@@ -4,9 +4,11 @@ import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { pinArchiveRoot } from '../incremental/incremental.ts'
-import { recoverArchiveDeletion, repairDeletedSourcesUnlocked } from '../archive/archive.ts'
+import { recoverArchiveDeletion } from '../archive/archive.ts'
 import { withArchiveLock } from '../archive/archive-lock.ts'
-import { pruneDeletedContentKeys } from '../posts/deleted-content-key.ts'
+import { auditAndPruneDeletedRecords } from '../posts/deleted-content-key.ts'
+import { cleanupArchiveUnlocked } from '../archive/cleanup-deleted.ts'
+import { crawlWorkDir } from '../crawler/staged-files.ts'
 import { formatShanghai, parseScheduleArgs, taskBoundary, twiceDailyRuns, type DailyClock } from './schedule-crawl.ts'
 import { registerDailyTask, removeDailyTask, showDailyTask } from './windows-daily-task.ts'
 
@@ -21,7 +23,7 @@ async function installTask(clock: DailyClock): Promise<void> {
   const starts = twiceDailyRuns(new Date(), clock)
   const next = await registerDailyTask({
     taskName: DELETED_CONTENT_KEY_TASK,
-    description: '每隔 12 小时核对删除记录的 contentKey，并删除没有 contentKey 的记录',
+    description: '每隔 12 小时核对删除记录和图片引用，清理孤立图片与失效清单',
     root,
     entryScript: path.join(root, 'src', 'schedule-deleted-content-key.ts'),
     boundaries: starts.map(taskBoundary),
@@ -31,18 +33,19 @@ async function installTask(clock: DailyClock): Promise<void> {
   console.log(`已登记计划任务 ${DELETED_CONTENT_KEY_TASK}`)
   console.log(`每隔 12 小时执行，前两次为 ${starts.map(formatShanghai).join('、')}（北京时间）`)
   console.log(`计划任务下次运行: ${next}`)
-  console.log('核对归档删除记录，移除无 contentKey 的旧记录，清理匹配的详情和站点副本，并修复合并索引中的已删除版本。')
+  console.log('核对归档删除记录，移除无 contentKey 的旧记录，修复合并索引中的已删除版本，清理匹配副本、孤立图片和失效媒体清单行。')
   console.log('日志追加到 data/schedule-deleted-content-key.log')
   console.log('用户未登录时任务不会启动。错过触发时刻后，下次登录会补跑。')
 }
 
 export async function runScheduledAudit(archiveDir: string) {
-  return withArchiveLock(archiveDir, async () => {
+  return withArchiveLock(crawlWorkDir(archiveDir), () => withArchiveLock(archiveDir, async () => {
     await recoverArchiveDeletion(archiveDir)
-    const audit = await pruneDeletedContentKeys(archiveDir)
-    const repaired = await repairDeletedSourcesUnlocked(archiveDir, audit.kept)
-    return { ...audit, repaired }
-  })
+    return auditAndPruneDeletedRecords(archiveDir, async kept => {
+      const residue = await cleanupArchiveUnlocked(archiveDir, kept, true, true)
+      return { repaired: residue.repaired, residue, detailCopies: residue.detailFiles, jsonlCopies: residue.postRows }
+    })
+  }))
 }
 
 async function runPrune(): Promise<number> {
@@ -63,10 +66,10 @@ async function runPrune(): Promise<number> {
     for (const post of audit.removed)
       write(`已删除 ${post.site}#${post.id}`)
     write(`清理详情 ${audit.detailCopies}，清理 posts.jsonl ${audit.jsonlCopies}，修复合并来源 ${audit.repaired}`)
+    const { mediaFiles, orphanFiles, manifestRows, staleManifestRows, mediaBytes } = audit.residue
+    write(`清理媒体 ${mediaFiles}（孤立图片 ${orphanFiles}），释放 ${mediaBytes} 字节，清理清单 ${manifestRows} 行（失效 ${staleManifestRows}）`)
     if (audit.rewritten)
       write('已写回 deleted-posts.jsonl')
-    else if (!audit.repaired && audit.detailCopies === 0 && audit.jsonlCopies === 0)
-      write('文件未改')
   }
   catch (error) {
     code = 1

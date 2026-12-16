@@ -10,7 +10,7 @@ type Row = Record<string, unknown>
 type Post = Row & { id: number }
 interface IndexRow extends ArchiveSource {
   sources?: ArchiveSource[]
-  images?: Array<{ path?: string | null }>
+  images?: Array<{ path?: string | null, url?: string }>
 }
 
 async function names(dir: string): Promise<string[]> {
@@ -34,6 +34,25 @@ function mediaPath(site: string, value: unknown): string | undefined {
 function fileKey(file: string): string {
   const normalized = path.normalize(file)
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized
+}
+
+async function mediaInventory(root: string, site: string) {
+  const files = new Map<string, string>()
+  async function visit(relative: string): Promise<void> {
+    const dir = path.join(root, relative)
+    const entries = await fs.readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return []
+      throw error
+    })
+    for (const entry of entries) {
+      const file = path.join(relative, entry.name)
+      if (entry.isSymbolicLink()) throw new Error('Linked media path: ' + file)
+      if (entry.isDirectory()) await visit(file)
+      else if (entry.isFile()) files.set(fileKey(file), file)
+    }
+  }
+  await visit(path.join(site, 'media'))
+  return files
 }
 
 // All paths originate in archive records. Reject redirects through junctions before changing files.
@@ -60,15 +79,24 @@ export async function cleanupResidue(
   posts: readonly IndexRow[],
   apply: boolean,
   removedImages: readonly string[] = [],
+  sweep = false,
 ) {
   root = await fs.realpath(root)
   const totals = { listRows: 0, listFiles: 0, commentRows: 0, commentFiles: 0, detailFiles: 0, postRows: 0,
-    manifestRows: 0, mediaFiles: 0, videos: 0, mediaBytes: 0, sharedFiles: 0, retainedCommentFiles: 0, retainedCommentRows: 0 }
+    manifestRows: 0, staleManifestRows: 0, orphanFiles: 0, mediaFiles: 0, videos: 0, mediaBytes: 0, sharedFiles: 0, retainedCommentFiles: 0, retainedCommentRows: 0 }
   const keep = new Set<string>()
   const candidates = new Map<string, string>()
   const writes = new Map<string, string>()
   const deletes: string[] = []
   const sites = new Map<string, Map<number, Set<string>>>()
+  if (sweep) {
+    for (const entry of await fs.readdir(root, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !/^[a-z0-9][a-z0-9.-]*$/i.test(entry.name)) continue
+      const contents = await names(path.join(root, entry.name))
+      if (contents.includes('api') || contents.includes('posts.jsonl') || contents.includes('media-manifest.jsonl'))
+        sites.set(entry.name.toLowerCase(), new Map())
+    }
+  }
   for (const { site, id, contentKey: key } of records) {
     if (!/^[a-z0-9.-]+$/i.test(site) || site === '.' || site === '..' || !Number.isSafeInteger(id) || id < 0)
       throw new Error('Invalid cleanup source')
@@ -82,6 +110,12 @@ export async function cleanupResidue(
   for (const post of posts) {
     for (const image of post.images ?? []) {
       if (image.path) keep.add(fileKey(image.path))
+      else if (image.url) {
+        for (const source of post.sources?.length ? post.sources : [post]) {
+          const file = mediaPath(source.site, image.url)
+          if (file) keep.add(fileKey(file))
+        }
+      }
     }
   }
   for (const file of removedImages) {
@@ -94,6 +128,7 @@ export async function cleanupResidue(
   }
 
   for (const [site, byId] of sites) {
+    const inventory = sweep ? await mediaInventory(root, site) : undefined
     const active = new Set<number>()
     for (const post of posts) {
       for (const source of post.sources?.length ? post.sources : [post]) {
@@ -116,6 +151,11 @@ export async function cleanupResidue(
       for (const field of ['media', 'video', 'avatar']) {
         const values = post[field]
         if (Array.isArray(values)) for (const value of values) remember(value, remove && field !== 'avatar')
+      }
+      if (!remove) {
+        remember((post.userInfo as Row | undefined)?.avatar, false)
+        remember((post.topicInfo as Row | undefined)?.coverImage, false)
+        remember((post.topicInfo as Row | undefined)?.bgImage, false)
       }
       return remove
     }
@@ -143,7 +183,10 @@ export async function cleanupResidue(
       const retained = lines.filter(line => {
         let row: Row
         try { row = JSON.parse(line) }
-        catch { return true } // Preserve a truncated JSONL line during cleanup.
+        catch {
+          if (sweep) throw new Error('Invalid JSONL during media scan: ' + file)
+          return true
+        }
         return !row || !remove(row)
       })
       if (retained.length !== lines.length) writes.set(file, retained.length ? retained.join('\n') + '\n' : '')
@@ -210,13 +253,33 @@ export async function cleanupResidue(
     totals.manifestRows += await filterRows('media-manifest.jsonl', row => {
       const id = Number(row.sourceId)
       const isPost = row.kind === 'image' || row.kind === 'video' || row.kind === undefined
+      const relative = typeof row.path === 'string' ? path.normalize(row.path) : undefined
+      if (relative && !relative.startsWith('media' + path.sep)) throw new Error('Invalid manifest path')
+      const file = relative ? path.join(site, relative) : mediaPath(site, row.url)
+      if (!file) throw new Error('Missing manifest path')
+      const key = fileKey(file)
+      if (inventory && !inventory.has(key)) {
+        totals.staleManifestRows++
+        return true
+      }
+      const deleted = byId.get(id)
+      // Legacy rows have no fingerprint. A matching path from the removed
+      // version is stronger evidence than a different live version of its ID.
       const remove = row.kind === 'comment-image'
         ? removedComments.has(String(row.sourceId))
-        : isPost && byId.has(id) && !active.has(id)
-      if (remove && row.kind !== undefined) remember(row.url, true)
-      if (!remove) remember(row.url, false)
+        : isPost && !!deleted && (deleted.has('') || (typeof row.contentKey === 'string'
+          ? deleted.has(row.contentKey) : !active.has(id) || candidates.has(key)))
+      if (remove) candidates.set(key, file)
+      else keep.add(key)
       return remove
     })
+    if (inventory) {
+      for (const [key, file] of inventory) {
+        if (keep.has(key) || candidates.has(key) || !/\.(?:jpe?g(?:_public)?|png|gif|webp|avif)$/i.test(file)) continue
+        candidates.set(key, file)
+        totals.orphanFiles++
+      }
+    }
   }
 
   const media: string[] = []
