@@ -4,7 +4,7 @@ import path from 'node:path'
 import { readDeletedPosts, type DeletedPost } from '../posts/deleted-posts.ts'
 import { findLocalPostIds, incrementalSiteDir, writeIfAbsent } from '../incremental/incremental.ts'
 import type { LastPostNewItem, LastPostNewResponse } from '../posts/last-post-new.ts'
-import { changedListFields, contentKey, DETAIL_NAME, listedVersionDeleted, savedPostResult } from '../posts/post-list-change.ts'
+import { changedListFields, contentKey, DETAIL_NAME, isPostListFile, listedVersionDeleted, savedPostResult, scrubPostList } from '../posts/post-list-change.ts'
 import type { PostDetail, PostDetailResponse, PostDetailUser } from '../posts/post-detail.ts'
 import { FirecrawlAccountError, FirecrawlCrawler } from './firecrawl-crawler.ts'
 import { NativeCrawler, type RequestOptions, SiteAuthError } from './native-crawler.ts'
@@ -105,7 +105,7 @@ function sanitizeSegment(segment: string): string {
  * `["/api/resource/image/a.jpg"` / `"/api/resource/image/b.jpg"]`.
  * Strip the stray JSON punctuation before building a URL.
  */
-function normalizeMediaValue(value: unknown): string | null {
+export function normalizeMediaValue(value: unknown): string | null {
   if (typeof value !== 'string')
     return null
   let result = value.trim()
@@ -685,14 +685,17 @@ export class SiteCrawler {
     const data = await loader()
     if (valid && !valid(data))
       throw new Error(`Invalid API response for ${path.basename(filePath)}`)
-    const body = `${JSON.stringify(data, null, 1)}\n`
     if (this.opts.incremental) {
       if (!discover)
-        await writeIfAbsent(output, body)
+        await writeIfAbsent(output, `${JSON.stringify(data, null, 1)}\n`)
       return data
     }
+    // Keep page lengths intact for cached pagination, while omitting deleted content on disk.
+    const cached = this.deletedIds.size && isPostListFile(path.basename(filePath))
+      ? scrubPostList(data, post => this.deletionRecords(post.id).some(record => record.contentKey === contentKey(post)))
+      : data
     await fs.mkdir(path.dirname(output), { recursive: true })
-    await fs.writeFile(output, body)
+    await fs.writeFile(output, `${JSON.stringify(cached, null, 1)}\n`)
     return data
   }
 

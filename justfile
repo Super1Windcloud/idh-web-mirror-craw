@@ -61,6 +61,10 @@ crawl-posts *args:
 archive *args:
     npm run archive -- {{ args }}
 
+# 预览归档删除残留；传 --apply 执行清理
+cleanup-deleted *args:
+    npm run cleanup-deleted -- {{ args }}
+
 # 在 127.0.0.1 提供离线归档，默认目录 data/authenticated，端口 ARCHIVE_PORT（33333）
 server *args:
     npm run server -- {{ args }}

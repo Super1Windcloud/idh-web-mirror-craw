@@ -122,6 +122,7 @@ async function main(): Promise<void> {
       entry,
       path.join(root, 'src/archive/archive-favorites.ts'),
       path.join(root, 'src/archive/archive.ts'),
+      path.join(root, 'src/archive/deleted-residue.ts'),
       path.join(root, 'src/shared/atomic-file.ts'),
       path.join(root, 'src/archive/publication-stamp.ts'),
       path.join(root, 'src/incremental/incremental.ts'),

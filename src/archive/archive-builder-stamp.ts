@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 
 const builderFiles = [
   'archive.ts',
+  'deleted-residue.ts',
   'content-similarity.ts',
   '../crawler/crawler.ts',
   '../posts/post-list-change.ts',

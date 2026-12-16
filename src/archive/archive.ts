@@ -8,7 +8,7 @@ import { withArchiveLock } from './archive-lock.ts'
 import { comparePostImages, type CrawlOptions, type PostImageRecord, mediaRelativePath, postTags, SiteCrawler } from '../crawler/crawler.ts'
 import { crawlWorkDir, installSiteFiles } from '../crawler/staged-files.ts'
 import { readDeletedPosts, recordDeletedPosts, type DeletedPost } from '../posts/deleted-posts.ts'
-import { pruneDeletedPostRows } from '../posts/deleted-content-key.ts'
+import { cleanupResidue } from './deleted-residue.ts'
 import { archiveRootFor } from '../incremental/incremental.ts'
 import { groupIndexes, orderByPreferredSite } from './content-similarity.ts'
 import { contentKey, DETAIL_NAME, groupMatchSignature, savedPostResult } from '../posts/post-list-change.ts'
@@ -850,39 +850,6 @@ async function matchingDetailFiles(files: string[], contentKeyToMatch?: string):
   return matched
 }
 
-function mediaPathsFromResult(site: string, result: Record<string, unknown> | null): string[] {
-  const media = result?.media
-  if (!Array.isArray(media))
-    return []
-  const paths: string[] = []
-  for (const value of media) {
-    if (typeof value !== 'string' || !value.startsWith('/api/'))
-      continue
-    paths.push(path.join(site, 'media', value.replace(/^\/+/, '')))
-  }
-  return paths
-}
-
-async function pruneManifest(outDir: string, site: string, removedIds: Set<number>): Promise<void> {
-  const manifest = path.join(outDir, site, 'media-manifest.jsonl')
-  let text: string
-  try {
-    text = await fs.readFile(manifest, 'utf8')
-  }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-      return
-    throw error
-  }
-  const kept = text.split(/\r?\n/).filter((line) => {
-    if (!line)
-      return false
-    const row = JSON.parse(line) as { sourceId?: unknown }
-    return !removedIds.has(Number(row.sourceId))
-  })
-  await writeAtomic(manifest, kept.length ? `${kept.join('\n')}\n` : '')
-}
-
 export async function deleteArchivePosts(outDir: string, sources: ArchiveSource[]): Promise<ArchiveSource[]> {
   archiveBuilderStamp.assertCurrent()
   return withArchiveLock(path.resolve(outDir), async () => {
@@ -923,12 +890,10 @@ async function deleteArchivePostsUnlocked(outDir: string, sources: ArchiveSource
   const detailIndex = await indexDetailFiles(root, requested.values())
   const tombstones = new Map<string, ArchiveSource>()
   const present: ArchiveSource[] = []
-  const detailFiles = new Map<string, string[]>()
   for (const source of requested.values()) {
     const saved = (local.get(source.site) ?? []).filter(version => version.post.id === source.id && (!source.contentKey || source.contentKey === version.contentKey))
     const files = await matchingDetailFiles(detailIndex.get(source.site)?.get(source.id) ?? [], source.contentKey)
     if (!removedKeys.has(sourceKey(source)) && !files.length && !saved.length) continue
-    detailFiles.set(sourceKey(source), files)
     present.push(source)
     if (source.contentKey) tombstones.set(sourceKey(source), source)
     for (const version of saved) {
@@ -983,12 +948,6 @@ async function deleteArchivePostsUnlocked(outDir: string, sources: ArchiveSource
         imagePaths.add(image.path)
     }
   }
-  for (const source of present) {
-    for (const file of detailFiles.get(sourceKey(source)) ?? []) {
-      for (const mediaPath of mediaPathsFromResult(source.site, await readDetailResult(file)))
-        imagePaths.add(mediaPath)
-    }
-  }
   const filesToDelete: string[] = []
   for (const imagePath of imagePaths) {
     if (keptImages.has(path.normalize(imagePath)))
@@ -1040,26 +999,11 @@ async function finishDeletion(root: string, journal: DeletionJournal): Promise<v
   const html = template.replace(POST_DATA_SLOT, () => JSON.stringify(journal.posts).replaceAll('<', '\\u003c'))
   await recordDeletedPosts(root, [...parseSources(journal.tombstones).values()])
   await commitArchivePair(root, html, journal.posts, previous)
-  await pruneDeletedPostRows(root, journal.tombstones)
-
-  const referenced = new Set(journal.posts.flatMap(post => post.images.flatMap(image => image.path ? [path.normalize(image.path)] : [])))
-  const liveSources = new Set(journal.posts.flatMap(rowSources).map(({ site, id }) => mergedIdentity({ site, id })))
-  const detailIndex = await indexDetailFiles(root, sources.values())
-  const removedBySite = new Map<string, Set<number>>()
+  const targets = [...journal.tombstones]
+  const keyed = new Set(targets.map(({ site, id }) => mergedIdentity({ site, id })))
   for (const source of sources.values()) {
-    const files = await matchingDetailFiles(detailIndex.get(source.site)?.get(source.id) ?? [], source.contentKey)
-    for (const file of files)
-      await fs.rm(assertInside(root, file), { force: true })
-    if (liveSources.has(mergedIdentity({ site: source.site, id: source.id }))) continue
-    const ids = removedBySite.get(source.site) ?? new Set<number>()
-    ids.add(source.id)
-    removedBySite.set(source.site, ids)
+    if (!keyed.has(mergedIdentity({ site: source.site, id: source.id }))) targets.push(source)
   }
-  for (const relative of journal.images) {
-    if (!referenced.has(path.normalize(relative)))
-      await fs.rm(assertInside(root, path.resolve(root, relative)), { force: true })
-  }
-  for (const [site, ids] of removedBySite)
-    await pruneManifest(root, site, ids)
+  await cleanupResidue(root, targets, journal.posts, true, journal.images)
   await fs.unlink(path.join(root, '.pending-deletion.json'))
 }

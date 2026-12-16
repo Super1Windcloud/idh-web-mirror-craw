@@ -4,6 +4,7 @@ import path from 'node:path'
 import { expect, test, vi } from 'vitest'
 import { archiveBuilderStamp, ArchiveBuilderStaleError } from '../src/archive/archive-builder-stamp.ts'
 import { deleteArchivePosts, publishIncrementalArchive } from '../src/archive/archive.ts'
+import { cleanupDeleted } from '../src/archive/cleanup-deleted.ts'
 import type { CrawlOptions } from '../src/crawler/crawler.ts'
 import { readDeletedPostKeys, recordDeletedPosts } from '../src/posts/deleted-posts.ts'
 import { contentKey } from '../src/posts/post-list-change.ts'
@@ -65,6 +66,45 @@ test('deleteArchivePosts removes the source record, detail, private image, and p
   finally {
     await fs.rm(root, { recursive: true, force: true })
   }
+})
+
+test('deleting a post clears its video, comments and list copies while preserving shared media and unrelated IDs', async () => {
+  const root = await fixture()
+  const site = 'idh166.com'
+  const api = path.join(root, site, 'api')
+  const media = path.join(root, site, 'media')
+  const post = { id: 1, content: 'private copy', video: ['/movie.mp4', '/shared.mp4'] }
+  const other = { id: 2, video: ['/shared.mp4'] }
+  const comments = [{ id: 22, postId: 1, img: '/reply.jpg' }, { id: 1, postId: 2, img: '/keep.jpg' }]
+  const lines = path.join(root, site, 'comments.jsonl')
+  const page = path.join(api, 'comments', 'post_1_p1.json')
+  const list = path.join(api, 'list_topic_28_p1.json')
+  try {
+    await fs.mkdir(path.dirname(page))
+    for (const file of ['movie.mp4', 'shared.mp4', 'reply.jpg', 'keep.jpg'])
+      await fs.writeFile(path.join(media, file), file)
+    for (const row of [post, other])
+      await fs.writeFile(path.join(api, 'posts', 'post_' + row.id + '.json'), JSON.stringify({ result: row }))
+    await fs.writeFile(lines, comments.map(row => JSON.stringify(row)).join('\n') + '\n')
+    await fs.writeFile(page, JSON.stringify({ result: { data: [comments[0]] } }))
+    await fs.writeFile(list, JSON.stringify({ result: { data: [post, other] } }))
+    await fs.writeFile(path.join(api, 'post_hotPost.json'), JSON.stringify({ hotPost: [post] }))
+    await deleteArchivePosts(root, [{ site, id: 1, contentKey: contentKey(post) }])
+    expect(await fs.readFile(lines, 'utf8')).toBe(JSON.stringify(comments[1]) + '\n')
+    expect(JSON.parse(await fs.readFile(list, 'utf8')).result.data).toEqual([{}, other])
+    expect(JSON.parse(await fs.readFile(path.join(api, 'post_hotPost.json'), 'utf8')).hotPost).toEqual([{}])
+    expect((await fs.readdir(media)).sort()).toEqual(['keep.jpg', 'shared.jpg', 'shared.mp4'])
+    await expect(fs.access(page)).rejects.toMatchObject({ code: 'ENOENT' })
+    const tombstones = await fs.readFile(path.join(root, 'deleted-posts.jsonl'), 'utf8')
+    await fs.writeFile(list, JSON.stringify({ result: { data: [post, other] } }))
+    await fs.writeFile(path.join(media, 'movie.mp4'), 'retry')
+    expect(await cleanupDeleted(root, false)).toMatchObject({ videos: 1, sharedFiles: 1, listRows: 1 })
+    expect(await fs.readFile(path.join(media, 'movie.mp4'), 'utf8')).toBe('retry')
+    expect(await cleanupDeleted(root, true)).toMatchObject({ videos: 1, listRows: 1 })
+    expect(await cleanupDeleted(root, true)).toMatchObject({ mediaFiles: 0, listRows: 0 })
+    expect(await fs.readFile(path.join(root, 'deleted-posts.jsonl'), 'utf8')).toBe(tombstones)
+  }
+  finally { await fs.rm(root, { recursive: true, force: true }) }
 })
 
 test('batch deletion indexes each site once per phase and preserves a normalized shared path', async () => {
@@ -169,6 +209,8 @@ test('deleteArchivePosts removes one content version and keeps the other', async
     await fs.mkdir(detailDir, { recursive: true })
     await fs.writeFile(path.join(detailDir, 'post_7.json'), JSON.stringify({ result: oldPost }))
     await fs.writeFile(path.join(detailDir, `post_7_${nextKey}.json`), JSON.stringify({ result: nextPost }))
+    const comments = path.join(root, 'idh166.com', 'comments.jsonl')
+    await fs.writeFile(comments, '{"id":17,"postId":7}\n')
     const posts = [
       { site: 'idh166.com', id: 7, contentKey: oldKey, createTime: '2026-12-02 10:00:00', title: 'old', content: 'old body', images: [] },
       { site: 'idh166.com', id: 7, contentKey: nextKey, createTime: '2026-12-08 10:00:00', title: 'new', content: 'new body', images: [] },
@@ -180,6 +222,7 @@ test('deleteArchivePosts removes one content version and keeps the other', async
     const merged = await fs.readFile(path.join(root, 'posts-merged.jsonl'), 'utf8')
     expect(merged).toContain('old body')
     expect(merged).not.toContain('new body')
+    expect(await fs.readFile(comments, 'utf8')).toContain('"postId":7')
     expect(await fs.readFile(path.join(detailDir, 'post_7.json'), 'utf8')).toContain('old body')
     await expect(fs.access(path.join(detailDir, `post_7_${nextKey}.json`))).rejects.toThrow()
     const deleted = await fs.readFile(path.join(root, 'deleted-posts.jsonl'), 'utf8')

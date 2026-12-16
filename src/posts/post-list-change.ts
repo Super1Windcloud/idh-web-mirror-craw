@@ -22,6 +22,28 @@ const COMPARED_FIELDS = [
 /** post_<id>.json 或 post_<id>_<contentKey>.json。 */
 export const DETAIL_NAME = /^post_(\d+)(?:_([0-9a-f]{16}))?\.json$/
 
+export function isPostListFile(name: string): boolean {
+  return /^(?:list_lastPostNew_p\d+|list_topic_\d+_p\d+|post_hotPost)\.json$/.test(name)
+}
+
+// Empty slots keep a fully scrubbed page from terminating cached pagination early.
+export function scrubPostList(data: unknown, remove: (post: Record<string, unknown> & { id: number }) => boolean): unknown {
+  const page = data as { result?: { data?: unknown[] }; hotPost?: unknown[] } | null
+  const rows = page?.result?.data ?? page?.hotPost
+  if (!page || !Array.isArray(rows)) return data
+  let changed = false
+  const cleaned = rows.map(row => {
+    if (!row || typeof row !== 'object' || !('id' in row) || typeof row.id !== 'number') return row
+    if (!remove(row as Record<string, unknown> & { id: number })) return row
+    changed = true
+    return {}
+  })
+  if (!changed) return data
+  return page.result?.data === rows
+    ? { ...page, result: { ...page.result, data: cleaned } }
+    : { ...page, hotPost: cleaned }
+}
+
 function text(value: unknown): string {
   if (typeof value === 'number' && Number.isFinite(value))
     return String(value)

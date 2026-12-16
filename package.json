@@ -34,6 +34,7 @@
     "crawl:incremental": "node src/cli.ts --incremental --out data",
     "crawl:posts": "node src/cli.ts --posts-only --refresh",
     "archive": "node src/cli.ts --archive --refresh",
+    "cleanup-deleted": "node src/archive/cleanup-deleted.ts",
     "server": "node src/archive/archive-server-watch.ts",
     "crawl:firecrawl": "node --env-file-if-exists=.env src/cli.ts --firecrawl",
     "stats": "node src/crawler/summarize.ts",

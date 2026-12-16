@@ -103,7 +103,7 @@ test('a deletion can finish during a full archive crawl and invalidates its stag
     expect(await deleting).toEqual([source])
     expect(await fs.readFile(mergedPath, 'utf8')).toBe('')
     const cached = JSON.parse(await fs.readFile(path.join(options.outDir, host, 'api', 'list_lastPostNew_p1.json'), 'utf8'))
-    expect(cached.result.data.map((row: { id: number }) => row.id)).toEqual([post.id])
+    expect(cached.result.data).toEqual([{}])
   }
   finally {
     resume.resolve()
@@ -113,7 +113,7 @@ test('a deletion can finish during a full archive crawl and invalidates its stag
   expect(firstPages).toBe(2)
   const merged = JSON.parse(await fs.readFile(mergedPath, 'utf8'))
   expect(merged.id).toBe(next.id)
-  expect(JSON.parse(await fs.readFile(path.join(options.outDir, host, 'api', 'list_lastPostNew_p1.json'), 'utf8')).result.data).toEqual([post, next])
+  expect(JSON.parse(await fs.readFile(path.join(options.outDir, host, 'api', 'list_lastPostNew_p1.json'), 'utf8')).result.data).toEqual([{}, next])
   await expect(fs.access(path.join(options.outDir, host, 'api', 'posts', `post_${post.id}.json`))).rejects.toMatchObject({ code: 'ENOENT' })
   await expect(fs.access(path.join(options.outDir, host, 'media', 'picture.jpg'))).rejects.toMatchObject({ code: 'ENOENT' })
 })
