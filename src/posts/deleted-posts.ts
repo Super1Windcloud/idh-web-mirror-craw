@@ -18,7 +18,7 @@ export function deletedPostKey(site: string, id: number, contentKey?: string): s
   return contentKey ? `${base}#${contentKey}` : base
 }
 
-export async function readDeletedPostFile(filePath: string): Promise<DeletedPost[]> {
+export async function readDeletedPostFile(filePath: string, keyedLines?: string[]): Promise<DeletedPost[]> {
   let text: string
   try {
     text = await fs.readFile(filePath, 'utf8')
@@ -29,15 +29,19 @@ export async function readDeletedPostFile(filePath: string): Promise<DeletedPost
     throw error
   }
   const posts: DeletedPost[] = []
-  for (const line of text.split(/\r?\n/)) {
+  for (const [index, line] of text.split(/\r?\n/).entries()) {
     if (!line.trim())
       continue
     try {
       const row = JSON.parse(line) as Partial<DeletedPost>
       const id = row.id
-      if (typeof row.site !== 'string' || typeof id !== 'number' || !Number.isInteger(id) || id < 0)
-        continue
-      const contentKey = typeof row.contentKey === 'string' && CONTENT_KEY.test(row.contentKey) ? row.contentKey : undefined
+      if (typeof row.site !== 'string' || !/^[a-z0-9_-][a-z0-9._-]*$/i.test(row.site) || row.site.endsWith('.')
+        || typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0)
+        throw new Error('site/id 无效')
+      const contentKey = row.contentKey
+      if (contentKey !== undefined && (typeof contentKey !== 'string' || !CONTENT_KEY.test(contentKey)))
+        throw new Error('contentKey 无效')
+      if (contentKey) keyedLines?.push(line)
       posts.push({
         site: row.site,
         id,
@@ -45,8 +49,9 @@ export async function readDeletedPostFile(filePath: string): Promise<DeletedPost
         ...(contentKey ? { contentKey } : {}),
       })
     }
-    catch {
-      // ignore a truncated trailing line
+    catch (error) {
+      const reason = error instanceof SyntaxError ? 'JSON 无效' : error instanceof Error ? error.message : '格式无效'
+      throw new Error(`${filePath} 第 ${index + 1} 行删除记录异常，${reason}`)
     }
   }
   return posts

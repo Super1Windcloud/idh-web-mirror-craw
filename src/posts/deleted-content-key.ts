@@ -89,8 +89,9 @@ async function readDetailKey(
   let saved: Record<string, unknown> | null;
   try {
     saved = savedPostResult(JSON.parse(await fs.readFile(file, "utf8")));
-  } catch {
-    return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw new Error(`无法核对详情 ${file}`, { cause: error });
   }
   if (!saved || saved.id !== id) return;
   const key = contentKey(saved);
@@ -175,22 +176,6 @@ async function collectArchiveContentKeys(
 
 export function loadArchiveContentKeys(archiveDir: string): Promise<Map<string, Set<string>>> {
   return collectArchiveContentKeys(archiveDir);
-}
-
-async function replaceFile(filePath: string, text: string): Promise<void> {
-  const temporary = `${filePath}.${process.pid}.tmp`;
-  await fs.writeFile(temporary, text);
-  try {
-    await fs.rename(temporary, filePath);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "EPERM" && code !== "EEXIST") {
-      await fs.rm(temporary, { force: true });
-      throw error;
-    }
-    await fs.rm(filePath, { force: true });
-    await fs.rename(temporary, filePath);
-  }
 }
 
 function tombstoneKeys(
@@ -283,7 +268,8 @@ export async function pruneDeletedContentKeys(
   archiveDir: string,
 ): Promise<DeletedContentKeyAudit> {
   const filePath = path.join(archiveDir, DELETED_POSTS_FILE);
-  const records = await readDeletedPostFile(filePath);
+  const lines: string[] = [];
+  const records = await readDeletedPostFile(filePath, lines);
   const selection: TombstoneSelection = {
     sites: new Set(records.filter(record => record.contentKey).map(record => record.site.toLowerCase())),
     keys: tombstoneKeys(records),
@@ -299,15 +285,7 @@ export async function pruneDeletedContentKeys(
   }
   audit.jsonlCopies = await pruneDeletedPostRows(archiveDir, audit.kept);
   if (audit.removed.length === 0) return audit;
-  const lines = audit.kept.map((post) =>
-    JSON.stringify({
-      site: post.site,
-      id: post.id,
-      contentKey: post.contentKey,
-      deletedAt: post.deletedAt,
-    }),
-  );
-  await replaceFile(
+  await writeAtomic(
     filePath,
     lines.length === 0 ? "" : `${lines.join("\n")}\n`,
   );

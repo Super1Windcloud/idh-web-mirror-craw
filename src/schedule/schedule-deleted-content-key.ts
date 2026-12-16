@@ -4,7 +4,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { pinArchiveRoot } from '../incremental/incremental.ts'
-import { recoverArchiveDeletion } from '../archive/archive.ts'
+import { recoverArchiveDeletion, repairDeletedSourcesUnlocked } from '../archive/archive.ts'
 import { withArchiveLock } from '../archive/archive-lock.ts'
 import { pruneDeletedContentKeys } from '../posts/deleted-content-key.ts'
 import { formatShanghai, parseScheduleArgs, taskBoundary, twiceDailyRuns, type DailyClock } from './schedule-crawl.ts'
@@ -31,9 +31,18 @@ async function installTask(clock: DailyClock): Promise<void> {
   console.log(`已登记计划任务 ${DELETED_CONTENT_KEY_TASK}`)
   console.log(`每隔 12 小时执行，前两次为 ${starts.map(formatShanghai).join('、')}（北京时间）`)
   console.log(`计划任务下次运行: ${next}`)
-  console.log('核对 data/authenticated/deleted-posts.jsonl。没有 contentKey 的记录会从该文件删除。指纹对得上的详情和 posts.jsonl 副本会删除。列表缓存不动。')
+  console.log('核对归档删除记录，移除无 contentKey 的旧记录，清理匹配的详情和站点副本，并修复合并索引中的已删除版本。')
   console.log('日志追加到 data/schedule-deleted-content-key.log')
   console.log('用户未登录时任务不会启动。错过触发时刻后，下次登录会补跑。')
+}
+
+export async function runScheduledAudit(archiveDir: string) {
+  return withArchiveLock(archiveDir, async () => {
+    await recoverArchiveDeletion(archiveDir)
+    const audit = await pruneDeletedContentKeys(archiveDir)
+    const repaired = await repairDeletedSourcesUnlocked(archiveDir, audit.kept)
+    return { ...audit, repaired }
+  })
 }
 
 async function runPrune(): Promise<number> {
@@ -49,17 +58,14 @@ async function runPrune(): Promise<number> {
   write(`[${new Date().toISOString()}] 开始核对 deleted-posts.jsonl`)
   let code = 0
   try {
-    const audit = await withArchiveLock(archiveDir, async () => {
-      await recoverArchiveDeletion(archiveDir)
-      return pruneDeletedContentKeys(archiveDir)
-    })
+    const audit = await runScheduledAudit(archiveDir)
     write(`有效 ${audit.valid}，无法对照 ${audit.unverified}，对不上 ${audit.mismatched}，删除无 contentKey ${audit.removed.length}`)
     for (const post of audit.removed)
       write(`已删除 ${post.site}#${post.id}`)
-    write(`清理详情 ${audit.detailCopies}，清理 posts.jsonl ${audit.jsonlCopies}`)
+    write(`清理详情 ${audit.detailCopies}，清理 posts.jsonl ${audit.jsonlCopies}，修复合并来源 ${audit.repaired}`)
     if (audit.rewritten)
       write('已写回 deleted-posts.jsonl')
-    else if (audit.detailCopies === 0 && audit.jsonlCopies === 0)
+    else if (!audit.repaired && audit.detailCopies === 0 && audit.jsonlCopies === 0)
       write('文件未改')
   }
   catch (error) {

@@ -277,6 +277,7 @@ async function runCrawl(parallelSites: boolean): Promise<number> {
     writeLine(`[${new Date().toISOString()}] 检查 token，必要时执行 just login`)
     const refresh = spawn(process.execPath, scheduledRefreshArgs(root), {
       cwd: root,
+      env: envForCrawl(),
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     })

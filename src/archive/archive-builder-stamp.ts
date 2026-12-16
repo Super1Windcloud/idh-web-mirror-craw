@@ -6,6 +6,8 @@ const builderFiles = [
   'deleted-residue.ts',
   'content-similarity.ts',
   '../crawler/crawler.ts',
+  '../crawler/staged-files.ts',
+  '../posts/deleted-posts.ts',
   '../posts/post-list-change.ts',
   '../posts/deleted-content-key.ts',
   'publication-stamp.ts',

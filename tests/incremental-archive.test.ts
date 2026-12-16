@@ -6,6 +6,7 @@ import { publishIncrementalArchive } from '../src/archive/archive.ts'
 import type { CrawlOptions } from '../src/crawler/crawler.ts'
 import { incrementalSiteDir } from '../src/incremental/incremental.ts'
 import { contentKey } from '../src/posts/post-list-change.ts'
+import { runScheduledAudit } from '../src/schedule/schedule-deleted-content-key.ts'
 
 function embeddedPosts(html: string): unknown {
   const marker = 'id="post-data">'
@@ -192,7 +193,8 @@ test('publishIncrementalArchive rewrites index.html when it no longer matches th
   }
 })
 
-test.each(['idh166.com', 'yq141.com'])('publishing only %s removes its deleted source and preserves the other source and image', async (deletedSite) => {
+test.each(['idh166.com', 'yq141.com', 'scheduled'])('%s removes its deleted source and preserves the other source and image', async (mode) => {
+  const deletedSite = mode === 'scheduled' ? 'idh166.com' : mode
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'incremental-deleted-source-'))
   const mergedPath = path.join(root, 'posts-merged.jsonl')
   const sites = ['idh166.com', 'yq141.com']
@@ -227,12 +229,17 @@ test.each(['idh166.com', 'yq141.com'])('publishing only %s removes its deleted s
     const htmlPath = path.join(root, 'index.html')
     const originalHTML = await fs.readFile(htmlPath, 'utf8')
     await fs.unlink(survivorFile)
-    await expect(publishIncrementalArchive([deletedSite], options)).rejects.toThrow('缺少分组中未删除版本的源数据')
+    const repair = () => mode === 'scheduled' ? runScheduledAudit(root) : publishIncrementalArchive([deletedSite], options)
+    await expect(repair()).rejects.toThrow('未删除')
     expect(JSON.parse((await fs.readFile(mergedPath, 'utf8')).trim())).toEqual(before)
     expect(await fs.readFile(htmlPath, 'utf8')).toBe(originalHTML)
     await fs.writeFile(survivorFile, saved)
 
-    await publishIncrementalArchive([deletedSite], options)
+    const result = await repair()
+    if (mode === 'scheduled') {
+      expect(result).toMatchObject({ repaired: 1 })
+      expect(await runScheduledAudit(root)).toMatchObject({ repaired: 0 })
+    }
     const after = JSON.parse((await fs.readFile(mergedPath, 'utf8')).trim())
     expect(after.sources).toEqual([{ site: survivor.site, id: survivor.id, contentKey: survivor.contentKey }])
     expect(after.site).toBe(survivor.site)

@@ -130,6 +130,7 @@ async function main(): Promise<void> {
       path.join(root, 'src/archive/content-similarity.ts'),
       path.join(root, 'src/archive/archive-builder-stamp.ts'),
       path.join(root, 'src/crawler/crawler.ts'),
+      path.join(root, 'src/crawler/staged-files.ts'),
       path.join(root, 'src/posts/deleted-posts.ts'),
       path.join(root, 'src/posts/deleted-content-key.ts'),
       path.join(root, 'src/posts/post-list-change.ts'),

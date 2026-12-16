@@ -42,6 +42,103 @@ function mockSite(list = (page: number) => Response.json({ code: 0, result: { da
   return fetch
 }
 
+test('invalid detail responses never block a later successful incremental fetch', async () => {
+  const options = await fixture()
+  const file = path.join(await pinArchiveRoot(options.outDir), host, 'api', 'posts', 'post_7.json')
+  const fetch = mockSite()
+  const original = fetch.getMockImplementation()!
+  fetch.mockImplementation(async input => new URL(input).pathname.endsWith('/post/detail')
+    ? Response.json({ code: 400, msg: 'temporary' }) : original(input))
+  const [failed] = await crawlAndPublish([host], options)
+  expect(failed.postsFailed).toBe(1)
+  await expect(fs.access(file)).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(JSON.parse(await fs.readFile(path.join(options.outDir, 'summary.json'), 'utf8')).status).toBe('partial')
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  await fs.writeFile(file, JSON.stringify({ code: 0, result: { ...post, id: 99 } }))
+  mockSite()
+  await crawlAndPublish([host], options)
+  expect(JSON.parse(await fs.readFile(file, 'utf8')).result).toEqual(post)
+})
+
+test('media errors leave a published archive with partial crawl status', async () => {
+  const options = await fixture()
+  const fetch = mockSite()
+  const original = fetch.getMockImplementation()!
+  fetch.mockImplementation(async input => new URL(input).pathname === '/picture.jpg' ? new Response(null, { status: 404 }) : original(input))
+  await crawlAndPublish([host], options)
+  const report = JSON.parse(await fs.readFile(path.join(options.outDir, 'summary.json'), 'utf8'))
+  expect(report).toMatchObject({ status: 'partial', publication: 'published', sites: [{ media: { failed: 1 } }] })
+})
+
+test('a failed second comment page resumes after the post leaves the list', async () => {
+  const options = await fixture()
+  const root = path.join(await pinArchiveRoot(options.outDir), host)
+  let round = 1
+  const fetch = mockSite(page => Response.json({ code: 0, result: { data: round === 1 && page === 1 ? [post] : [] } }))
+  const original = fetch.getMockImplementation()!
+  const pages: number[] = []
+  fetch.mockImplementation(async input => {
+    const url = new URL(input)
+    if (!url.pathname.endsWith('/comment/list')) return original(input)
+    const page = Number(url.searchParams.get('page'))
+    pages.push(page)
+    if (round === 1 && page === 2) return Response.json({ code: 400 })
+    return Response.json({ code: 0, result: { data: page <= 2 ? [{ id: page, postId: post.id }] : [] } })
+  })
+  await crawlAndPublish([host], options)
+  round++
+  await crawlAndPublish([host], options)
+  await crawlAndPublish([host], options)
+  expect(pages).toEqual([1, 2, 2, 3])
+  expect((await fs.readFile(path.join(root, 'comments.jsonl'), 'utf8')).trim().split('\n')).toHaveLength(2)
+  expect(JSON.parse(await fs.readFile(path.join(root, 'posts.jsonl'), 'utf8'))).toEqual(post)
+})
+
+test.each(['deleted', 'reused'])('pending comments stop when the original post is %s', async mode => {
+  const options = await fixture()
+  const root = await pinArchiveRoot(options.outDir)
+  const fetch = mockSite()
+  const original = fetch.getMockImplementation()!
+  fetch.mockImplementation(async input => {
+    if (new URL(input).pathname.endsWith('/comment/list')) throw new Error('timeout')
+    return original(input)
+  })
+  await crawlAndPublish([host], options)
+  const pending = path.join(root, host, 'pending-comments.json')
+  expect(JSON.parse(await fs.readFile(pending, 'utf8'))).toEqual([[post.id, contentKey(post)]])
+  if (mode === 'deleted')
+    await deleteArchivePosts(root, [{ site: host, id: post.id, contentKey: contentKey(post) }])
+  const retry = mockSite(() => Response.json({ code: 0, result: { data: [] } }))
+  retry.mockImplementation(async input => new URL(input).pathname.endsWith('/post/detail')
+    ? Response.json({ code: 0, result: { ...post, title: 'replacement' } }) : original(input))
+  await crawlAndPublish([host], options)
+  expect(retry.mock.calls.some(([url]) => String(url).includes('/comment/list'))).toBe(false)
+  expect(JSON.parse(await fs.readFile(pending, 'utf8'))).toEqual([])
+})
+
+test.each(['topic', 'hot'])('%s-only IDs are checked against exact deleted and saved versions', async source => {
+  const options = { ...await fixture(), adaptiveTopicPages: true }
+  const root = await pinArchiveRoot(options.outDir)
+  await fs.mkdir(root, { recursive: true })
+  const old = { ...post, title: 'old' }
+  await fs.writeFile(path.join(root, 'deleted-posts.jsonl'), JSON.stringify({ site: host, id: post.id, contentKey: contentKey(old) }))
+  const fetch = mockSite(() => Response.json({ code: 0, result: { data: [] } }))
+  const original = fetch.getMockImplementation()!
+  let current = old
+  fetch.mockImplementation(async input => {
+    const url = new URL(input)
+    if (url.pathname.endsWith('/post/detail')) return Response.json({ code: 0, result: current })
+    if (source === 'topic' && url.pathname.endsWith('/topic/hot')) return Response.json({ code: 0, result: [{ id: 1 }] })
+    if (source === 'hot' && url.pathname.endsWith('/post/hotPost')) return Response.json({ hotPost: [{ id: post.id }] })
+    return original(input)
+  })
+  vi.spyOn(NativeCrawler.prototype, 'postJson').mockResolvedValue({ code: 0, result: { data: [{ id: post.id }] } })
+  expect((await crawlAndPublish([host], options))[0].newVersions).toBe(0)
+  current = post
+  expect((await crawlAndPublish([host], options))[0].newVersions).toBe(1)
+  expect((await crawlAndPublish([host], options))[0].newVersions).toBe(0)
+})
+
 test('archive refresh waits for the owner and replaces a cached empty list with fresh data', async () => {
   const options = await fixture()
   const fetch = mockSite()

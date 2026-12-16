@@ -457,6 +457,7 @@ async function readStoredPost(file: string): Promise<StoredPost | null> {
   catch {
     return null
   }
+  if (!parsed || typeof parsed !== 'object' || ('code' in parsed && parsed.code !== 0)) return null
   const post = parsed.result && typeof parsed.result === 'object' ? parsed.result : parsed
   return typeof post.id === 'number' ? post : null
 }
@@ -658,16 +659,17 @@ export async function publishIncrementalArchive(sites: string[], options: CrawlO
       throw error
   }
   const existing: ArchiveInput[] = []
-  for (const line of mergedText.split(/\r?\n/)) {
+  for (const [index, line] of mergedText.split(/\r?\n/).entries()) {
     if (!line.trim())
       continue
     try {
       const post = JSON.parse(line) as ArchiveInput
-      if (typeof post.site === 'string' && typeof post.id === 'number')
-        existing.push(post)
+      if (typeof post.site !== 'string' || !Number.isSafeInteger(post.id) || !Array.isArray(post.images))
+        throw new Error('Invalid archive row')
+      existing.push(post)
     }
-    catch {
-      // ignore a truncated trailing line
+    catch (error) {
+      throw new Error(`合并索引第 ${index + 1} 行异常，已停止发布`, { cause: error })
     }
   }
   const kept: ArchiveInput[] = []
@@ -858,6 +860,25 @@ export async function deleteArchivePosts(outDir: string, sources: ArchiveSource[
     const requested = parseSources(sources)
     return [...parseSources([...recovered.filter(item => requested.has(sourceKey(item))), ...removed]).values()]
   }, 20_000)
+}
+
+// Called under the archive lock. Only explicit version matches can trigger automatic deletion.
+export async function repairDeletedSourcesUnlocked(root: string, records: readonly DeletedPost[]): Promise<number> {
+  const keys = new Set(records.filter(record => record.contentKey).map(mergedIdentity))
+  if (!keys.size) return 0
+  const merged = await readPreviousMerged(path.join(root, 'posts-merged.jsonl'))
+  if (!merged) return 0
+  const matches: ArchiveSource[] = []
+  for (const line of merged.split(/\r?\n/)) {
+    if (!line.trim()) continue
+    const post = JSON.parse(line) as ArchiveInput
+    for (const source of rowSources(post)) {
+      if (source.contentKey && keys.has(mergedIdentity(source))) matches.push(source)
+    }
+  }
+  if (!matches.length) return 0
+  archiveBuilderStamp.assertCurrent()
+  return (await deleteArchivePostsUnlocked(root, matches)).length
 }
 
 async function deleteArchivePostsUnlocked(outDir: string, sources: ArchiveSource[]): Promise<ArchiveSource[]> {

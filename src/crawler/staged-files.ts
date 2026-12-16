@@ -2,6 +2,26 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { writeAtomic } from '../shared/atomic-file.ts'
+import { contentKey, DETAIL_NAME, savedPostResult } from '../posts/post-list-change.ts'
+
+export function validDetail(data: unknown, id: number, key?: string): boolean {
+  const saved = savedPostResult(data)
+  const code = (data as { code?: unknown } | null)?.code
+  return (code === undefined || code === 0) && saved?.id === id && (!key || contentKey(saved) === key)
+}
+
+async function invalidCache(file: string, detail: RegExpExecArray | null): Promise<boolean> {
+  const text = await fs.readFile(file, 'utf8')
+  try {
+    const data = JSON.parse(text)
+    return detail ? !validDetail(data, Number(detail[1]), detail[2])
+      : String(data?.code) !== '0' || !Array.isArray(data?.result?.data)
+  }
+  catch (error) {
+    if (error instanceof SyntaxError) return true
+    throw error
+  }
+}
 
 export function crawlWorkDir(root: string): string {
   return path.join(path.dirname(root), '.' + path.basename(root) + '-crawl-work')
@@ -16,14 +36,15 @@ export async function textOrEmpty(file: string): Promise<string> {
 }
 
 // Existing immutable files win. JSONL deltas can be replayed after a partial installation.
-export async function installSiteFiles(from: string, to: string, mode: 'incremental' | 'archive', directory: 'site' | 'api' | 'details' | 'other' = 'site'): Promise<void> {
+export async function installSiteFiles(from: string, to: string, mode: 'incremental' | 'archive', directory: 'site' | 'api' | 'details' | 'comments' | 'other' = 'site'): Promise<void> {
   await fs.mkdir(to, { recursive: true })
   for (const entry of await fs.readdir(from, { withFileTypes: true })) {
     const staged = path.join(from, entry.name)
     const target = path.join(to, entry.name)
     if (entry.isDirectory()) {
       const child = directory === 'site' && entry.name === 'api' ? 'api'
-        : directory === 'api' && entry.name === 'posts' ? 'details' : 'other'
+        : directory === 'api' && entry.name === 'posts' ? 'details'
+        : directory === 'api' && entry.name === 'comments' ? 'comments' : 'other'
       await installSiteFiles(staged, target, mode, child)
       continue
     }
@@ -36,7 +57,7 @@ export async function installSiteFiles(from: string, to: string, mode: 'incremen
         await writeAtomic(target, previous + (previous && !previous.endsWith('\n') ? '\n' : '') + additions.join('\n') + '\n')
       continue
     }
-    if ((directory === 'site' && entry.name === 'report.json') || (mode === 'archive' && directory === 'api')) {
+    if ((directory === 'site' && ['report.json', 'pending-comments.json'].includes(entry.name)) || (mode === 'archive' && directory === 'api')) {
       await writeAtomic(target, await fs.readFile(staged, 'utf8'))
       continue
     }
@@ -44,7 +65,12 @@ export async function installSiteFiles(from: string, to: string, mode: 'incremen
       if (error.code === 'ENOENT') return undefined
       throw error
     })
-    if (info && (info.size > 0 || (mode === 'archive' && directory === 'details'))) continue
+    if (info && (info.size > 0 || (mode === 'archive' && directory === 'details'))) {
+      const detail = directory === 'details' ? DETAIL_NAME.exec(entry.name) : null
+      const comment = directory === 'comments' && /^post_\d+_p\d+\.json$/.test(entry.name)
+      if (mode !== 'incremental' || (!detail && !comment) || !await invalidCache(target, detail)) continue
+      if (await invalidCache(staged, detail)) throw new Error('Invalid staged cache ' + entry.name)
+    }
     const temp = target + '.' + randomUUID() + '.tmp'
     try {
       await fs.copyFile(staged, temp, fs.constants.COPYFILE_EXCL)

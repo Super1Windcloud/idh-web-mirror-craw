@@ -205,10 +205,14 @@ async function main(): Promise<void> {
   console.log('\n=== summary ===')
   for (const report of reports) {
     console.log(
-      `${report.site}: fetched=${report.fetchedThisRun} changedVersions=${report.newVersions} localPosts=${report.posts} listed=${report.postIds} comments=${report.comments} users=${report.users} `
+      `${report.site}: fetched=${report.fetchedThisRun} changedVersions=${report.newVersions} localPosts=${report.posts} listed=${report.postIds} comments=${report.comments} users=${report.users} postsFailed=${report.postsFailed} failures=${report.failures.length} `
       + `media=${report.media.downloaded} skipped=${report.media.skipped} failed=${report.media.failed} `
       + `bytes=${(report.media.bytes / 1024 / 1024).toFixed(1)}MB`,
     )
+  }
+  if (args.incremental && reports.some(report => report.postsFailed || report.failures.some(failure => failure.kind !== 'media'))) {
+    console.error('增量抓取不完整，请检查运行报告中的 failures')
+    process.exitCode = 1
   }
 }
 

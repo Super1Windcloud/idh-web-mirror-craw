@@ -21,6 +21,12 @@ interface PendingRun {
   tracksIndexRename?: true
 }
 
+function completionStatus(run: PendingRun): string {
+  if (!run.publication) throw new Error('Missing publication result')
+  return run.error || run.reports.some(site => site.failures?.length || site.postsFailed || site.media?.failed)
+    ? 'partial' : run.publication
+}
+
 function restorePublication(run: PendingRun, text: string, fromCache = false): void {
   if (!text) return
   let saved
@@ -70,8 +76,7 @@ export async function crawlAndPublish(sites: string[], options: CrawlOptions, pr
   // Serialize crawlers independently of archive readers, user deletions and scheduled cleanup.
   return withArchiveLock(work, async () => {
     const finishReport = async (run: PendingRun) => {
-      if (!run.publication) throw new Error('Missing publication result')
-      await logRun(run, run.error ? 'partial' : run.publication, run.error)
+      await logRun(run, completionStatus(run), run.error)
       await fs.unlink(pending)
     }
     const commit = async (run: PendingRun): Promise<boolean> => withArchiveLock(root, async () => {
@@ -151,7 +156,7 @@ export async function crawlAndPublish(sites: string[], options: CrawlOptions, pr
         if (!run.publication && await indexWasPublished(run)) {
           run.publication = 'published'
           run.finishedAt = new Date().toISOString()
-          await logRun(run, run.error ? 'partial' : 'published', run.error)
+          await logRun(run, completionStatus(run), run.error)
         }
         else if (!run.publication)
           await logRun(run, 'publish-failed', error instanceof Error ? error.message : String(error))
