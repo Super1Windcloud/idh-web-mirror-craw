@@ -319,7 +319,7 @@ async function rebuildIndexUnlocked(root: string): Promise<number> {
   return archivePosts.length
 }
 
-export async function crawlPostArchive(sites: string[], options: CrawlOptions): Promise<void> {
+export async function crawlPostArchive(sites: string[], options: CrawlOptions, mode: 'archive' | 'posts-only' = 'archive'): Promise<void> {
   if (options.incremental)
     throw new Error('incremental crawl cannot rewrite the archive')
   const selected = [...new Set(sites)]
@@ -327,12 +327,12 @@ export async function crawlPostArchive(sites: string[], options: CrawlOptions): 
     if (!site || site === '.' || site === '..' || path.basename(site) !== site)
       throw new Error('Invalid archive site')
   }
-  const root = path.resolve(options.outDir)
-  const cacheRoot = path.resolve(options.archiveRoot ?? root)
-  const tombstoneRoot = options.archiveRoot ? cacheRoot : path.join(root, 'authenticated')
+  const base = path.resolve(options.outDir)
+  const root = path.resolve(options.archiveRoot ?? base)
+  const tombstoneRoot = options.archiveRoot ? root : path.join(base, 'authenticated')
   const work = crawlWorkDir(root)
   const inputRevision = async () => JSON.stringify(await Promise.all([
-    archiveInputRevision(root, root, tombstoneRoot), fileStamp(path.join(root, 'index.html')),
+    archiveInputRevision(base, root, tombstoneRoot), fileStamp(path.join(root, 'index.html')),
   ]))
 
   await withArchiveLock(work, async () => {
@@ -350,7 +350,7 @@ export async function crawlPostArchive(sites: string[], options: CrawlOptions): 
         const posts: PostImageRecord[] = []
         let failure: { error: unknown } | undefined
         try {
-          const stagedOptions = { ...options, outDir: root, stageDir }
+          const stagedOptions = { ...options, outDir: base, stageDir }
           for (const site of selected) {
             for (const post of await crawlSite(site, stagedOptions))
               posts.push(post)
@@ -365,10 +365,13 @@ export async function crawlPostArchive(sites: string[], options: CrawlOptions): 
           for (const site of selected) {
             const staged = path.join(stageDir, site)
             if (await fileStamp(staged) !== '-')
-              await installSiteFiles(staged, path.join(cacheRoot, site), 'archive')
+              await installSiteFiles(staged, path.join(root, site), 'archive')
           }
           if (failure) throw failure.error
-          await writeArchiveFiles(posts, root, options.log)
+          if (mode === 'posts-only')
+            await publishIncrementalArchive(selected, options)
+          else
+            await writeArchiveFiles(posts, root, options.log)
           return true
         })
         if (published) return

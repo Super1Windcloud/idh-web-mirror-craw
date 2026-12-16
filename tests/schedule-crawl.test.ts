@@ -71,6 +71,6 @@ test('manual scheduler runs can opt in to parallel sites', () => {
 test('scheduled topic coverage is refreshed in the Shanghai morning and reused in the evening', () => {
   const morning = new Date('2026-12-16T09:00:00+08:00')
   const evening = new Date('2026-12-16T21:00:00+08:00')
-  expect(scheduledCrawlArgs('A:/repo', false, morning).slice(1)).toEqual(['--incremental', '--out', 'data', '--refresh-topic-baseline'])
-  expect(scheduledCrawlArgs('A:/repo', true, evening).slice(1)).toEqual(['--incremental', '--out', 'data', '--parallel-sites', '--adaptive-topic-pages'])
+  expect(scheduledCrawlArgs('A:/repo', false, morning).slice(1)).toEqual(['--incremental', '--refresh-topic-baseline'])
+  expect(scheduledCrawlArgs('A:/repo', true, evening).slice(1)).toEqual(['--incremental', '--parallel-sites', '--adaptive-topic-pages'])
 })

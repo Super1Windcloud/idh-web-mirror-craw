@@ -36,7 +36,7 @@ export async function textOrEmpty(file: string): Promise<string> {
 }
 
 // Existing immutable files win. JSONL deltas can be replayed after a partial installation.
-export async function installSiteFiles(from: string, to: string, mode: 'incremental' | 'archive', directory: 'site' | 'api' | 'details' | 'other' = 'site', excluded = new Set<string>()): Promise<void> {
+export async function installSiteFiles(from: string, to: string, mode: 'incremental' | 'full' | 'archive', directory: 'site' | 'api' | 'details' | 'other' = 'site', excluded = new Set<string>()): Promise<void> {
   // An interrupted older run can still contain downloads that are no longer collected.
   if (directory === 'site') {
     const manifest = await textOrEmpty(path.join(from, 'media-manifest.jsonl'))
@@ -69,14 +69,14 @@ export async function installSiteFiles(from: string, to: string, mode: 'incremen
     if (!entry.isFile()) throw new Error('Unexpected staged entry: ' + entry.name)
     if (directory === 'site' && ['posts.jsonl', 'failures.jsonl', 'media-manifest.jsonl'].includes(entry.name)) {
       const previous = await textOrEmpty(target)
-      const seen = mode === 'incremental' ? new Set(previous.split(/\r?\n/)) : undefined
+      const seen = mode !== 'archive' ? new Set(previous.split(/\r?\n/)) : undefined
       const additions = (await fs.readFile(staged, 'utf8')).split(/\r?\n/).filter(line =>
         line.trim() && !seen?.has(line) && (entry.name !== 'media-manifest.jsonl' || JSON.parse(line).kind === 'image'))
       if (additions.length)
         await writeAtomic(target, previous + (previous && !previous.endsWith('\n') ? '\n' : '') + additions.join('\n') + '\n')
       continue
     }
-    if ((directory === 'site' && entry.name === 'report.json') || (mode === 'archive' && directory === 'api')) {
+    if ((directory === 'site' && entry.name === 'report.json') || (mode !== 'incremental' && directory === 'api')) {
       const text = await fs.readFile(staged, 'utf8')
       if (directory === 'api' && isEmptyListPage(entry.name, JSON.parse(text)))
         await fs.rm(target, { force: true })
@@ -90,7 +90,7 @@ export async function installSiteFiles(from: string, to: string, mode: 'incremen
     })
     if (info && (info.size > 0 || (mode === 'archive' && directory === 'details'))) {
       const detail = directory === 'details' ? DETAIL_NAME.exec(entry.name) : null
-      if (mode !== 'incremental' || !detail || !await invalidCache(target, detail)) continue
+      if (mode === 'archive' || !detail || !await invalidCache(target, detail)) continue
       if (await invalidCache(staged, detail)) throw new Error('Invalid staged cache ' + entry.name)
     }
     const temp = target + '.' + randomUUID() + '.tmp'

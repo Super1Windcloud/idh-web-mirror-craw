@@ -102,7 +102,7 @@ export function scheduledRefreshArgs(root: string): string[] {
 }
 
 export function scheduledCrawlArgs(root: string, parallelSites: boolean, now = new Date()): string[] {
-  return [path.join(root, 'src', 'cli.ts'), '--incremental', '--out', 'data',
+  return [path.join(root, 'src', 'cli.ts'), '--incremental',
     ...(parallelSites ? ['--parallel-sites'] : []), zonedParts(now).hour < 12 ? '--refresh-topic-baseline' : '--adaptive-topic-pages']
 }
 

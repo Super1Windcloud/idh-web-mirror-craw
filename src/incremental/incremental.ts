@@ -112,6 +112,15 @@ export function archiveRootFor(outDir: string): string {
   return nested
 }
 
+// An explicit path to the active archive must use the same work lock and report directory.
+export function crawlDestination(outDir: string, dataDir = 'data') {
+  const base = path.resolve(outDir)
+  const data = path.resolve(dataDir)
+  if (!path.relative(data, base) || (!path.relative(data, path.dirname(base)) && !path.relative(archiveRootFor(data), base)))
+    return { base: data, managed: true }
+  return { base, managed: existsSync(path.join(base, '.archive-layout')) || existsSync(path.join(base, 'index.html')) }
+}
+
 export async function pinArchiveRoot(outDir: string): Promise<string> {
   const root = path.resolve(outDir)
   const marker = path.join(root, '.archive-layout')

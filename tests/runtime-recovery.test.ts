@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
 import { crawlPostArchive, deleteArchivePosts, publishIncrementalArchive, rebuildArchiveIndex, recoverArchiveDeletion } from '../src/archive/archive.ts'
-import { pinArchiveRoot } from '../src/incremental/incremental.ts'
+import { crawlDestination, pinArchiveRoot } from '../src/incremental/incremental.ts'
 import { crawlAndPublish } from '../src/incremental/incremental-run.ts'
 import { ARCHIVE_LOCK_FILE, withArchiveLock } from '../src/archive/archive-lock.ts'
 import { crawlSites, DEFAULT_OPTIONS } from '../src/crawler/crawler.ts'
@@ -42,6 +42,34 @@ function mockSite(list = (page: number) => Response.json({ code: 0, result: { da
   vi.stubGlobal('fetch', fetch)
   return fetch
 }
+
+test.each(['.', 'authenticated'])('full and incremental crawls share layout %s and preserve deletions', async layout => {
+  const options = { ...await fixture(), incremental: false, refresh: true }
+  const base = options.outDir
+  const root = path.resolve(base, layout)
+  await fs.writeFile(path.join(base, '.archive-layout'), layout)
+  expect(crawlDestination(root, base)).toEqual({ base, managed: true })
+  expect(crawlDestination(path.join(base, 'export'), base).managed).toBe(false)
+  mockSite()
+  await crawlAndPublish([host], options)
+  const detail = path.join(root, host, 'api', 'posts', 'post_7.json')
+  const merged = path.join(root, 'posts-merged.jsonl')
+  const row = JSON.parse(await fs.readFile(merged, 'utf8'))
+  expect(row.sources).toContainEqual(expect.objectContaining({ site: host, id: post.id }))
+  expect(JSON.parse(await fs.readFile(detail, 'utf8')).result).toEqual(post)
+  await fs.access(path.join(base, 'summary.json'))
+  if (root !== base) {
+    await expect(fs.access(path.join(base, host))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(fs.access(path.join(base, 'posts-merged.jsonl'))).rejects.toMatchObject({ code: 'ENOENT' })
+  }
+  await crawlAndPublish([host], { ...options, incremental: true, refresh: false })
+  await crawlPostArchive([host], { ...options, archiveRoot: root }, 'posts-only')
+  expect(JSON.parse(await fs.readFile(merged, 'utf8')).sources).toEqual(row.sources)
+  await deleteArchivePosts(root, row.sources)
+  await crawlAndPublish([host], options)
+  expect((await fs.readFile(merged, 'utf8')).trim()).toBe('')
+  await expect(fs.access(detail)).rejects.toMatchObject({ code: 'ENOENT' })
+})
 
 test('invalid detail responses never block a later successful incremental fetch', async () => {
   const options = await fixture()

@@ -43,7 +43,7 @@ npm run login -- yq141.com
 
 `just schedule-crawl` 每次增量归档前先检查两站 token。缺失、被拒绝或 12 小时内到期时，走与 `just login` 相同的验证码登录并写回 `.env`，然后再抓取。计划任务进程的 PATH 若没有 grok，会补上当前用户的用户与系统 PATH。
 
-`crawl` 和 `crawl --posts-only` 会把各自的凭证用于对应站点的 API 请求。`crawl --firecrawl` 按匿名身份抓取站点，`FIRECRAWL_API_KEY` 用于调用 Firecrawl 服务。首次对照登录结果时可指定新目录，例如 `npm run crawl -- --posts-only --refresh --out data/authenticated`，以读取新的接口响应。
+`crawl` 和 `crawl --posts-only` 会把各自的凭证用于对应站点的 API 请求。`crawl --firecrawl` 按匿名身份抓取站点，`FIRECRAWL_API_KEY` 用于调用 Firecrawl 服务。首次对照登录结果时可指定新目录，例如 `npm run crawl -- --posts-only --refresh --out data-comparison`，以读取新的接口响应。
 
 ## 数据范围
 
@@ -73,6 +73,10 @@ npm run crawl
 | `--max-posts`   | 每站最多抓多少帖子（0 为全部） | `0`                       |
 | `--refresh`     | 忽略本地接口缓存，强制重新请求 | 关闭                      |
 
+默认情况下，普通抓取、增量抓取、图文合并、离线归档、服务、统计和计划任务共用 `data/.archive-layout`。值为 `authenticated` 时站点数据保存在 `data/authenticated/`，值为 `.` 时保存在 `data/`。普通和增量抓取通过暂存、加锁和删除记录复核后发布，报告统一保存在 `data/runs/` 和 `data/summary.json`。
+
+普通抓取和图文合并仍允许用 `CRAWL_OUT_DIR` 指定其他目录。命令行 `--out` 优先，显式指定 `data` 或当前归档路径仍使用同一归档。Firecrawl 默认独立写入 `data-firecrawl`。
+
 普通抓取复用有效的非空分页与详情缓存。使用 `--refresh` 会重新请求列表和已列出的帖子详情，内容变化时按指纹另存版本。图文合并和全量归档刷新列表后复用匹配的详情。增量抓取会重新请求列表，并补抓仅在索引中存在的帖子。
 
 分页响应会校验业务码、条目结构和返回的页码。旧空页会重新请求，新空页不再保存在站点缓存中。主列表开头连续两页为空时会再检查一页，其余情况下连续两个有效空页结束扫描。站点运行报告中的 `endPages` 记录确认结束的页码。清理删除内容留下的 `{}` 占位仍参与分页长度计算。
@@ -83,7 +87,7 @@ npm run crawl
 npm run crawl:incremental
 ```
 
-首次增量运行会在输出目录写入 `.archive-layout` 固定归档位置。新的默认 `data` 使用 `data/authenticated`，已有的平铺归档继续使用原目录。增量、默认归档服务和计划核对共用此位置。
+首次写入时自动确定并固定布局。已有平铺归档继续使用原目录，新建的默认归档使用 `data/authenticated`。
 
 增量任务在独立目录暂存网络结果，提交时复核归档和删除记录。同编号的新版本按内容指纹保存，缺图可补下载。发布缓存通过文件元数据检查输入、输出和缺失图片，输入无变化时跳过详情正文和 HTML 的读取。带 `--refresh` 的全量归档可重新生成页面。
 
@@ -101,9 +105,7 @@ npm run crawl:incremental
 npm run crawl -- --posts-only --refresh
 ```
 
-刷新目标站点的公开帖子列表，复用已有帖子详情和正文图片，补抓缺失的详情与图片。历史帖子从列表消失时重新核对公开详情，仍可读取的帖子也会纳入。汇总写入 `data/posts-merged.jsonl`，按发布时间倒序，每行包含 `site`、`id`、`createTime`、`title`、`content` 和 `images`。图片路径相对输出目录，资源获取失败时保留原始 URL，`path` 为 `null`。同一站点按帖子 ID 去重，跨站保留各自来源。
-
-此命令跳过头像和视频下载，使用已有的 `data/<host>/media/` 保存图片。
+刷新目标站点列表，复用已有详情和正文图片。写入当前归档时同步更新分组索引和 HTML，保留其他来源。需要按来源导出未分组的 `posts-merged.jsonl` 时，指定独立的新目录，例如 `npm run crawl -- --posts-only --refresh --out data-export`。
 
 ### 一键生成离线图文 HTML
 
@@ -111,7 +113,7 @@ npm run crawl -- --posts-only --refresh
 npm run archive
 ```
 
-命令读取 `.env` 中的 `CRAWL_SITES` 和站点授权，刷新公开帖子列表，复用缓存详情和图片，再生成 `data/authenticated/posts-merged.jsonl` 与 `data/authenticated/index.html`。可通过 `--out` 指定其他目录，例如 `npm run archive -- --out data/new-archive`。
+命令读取 `.env` 中的 `CRAWL_SITES` 和站点授权，刷新公开帖子列表，复用缓存详情和图片，再在当前归档生成 `posts-merged.jsonl` 与 `index.html`。可通过 `--out` 指定其他目录，例如 `npm run archive -- --out data/new-archive`。
 
 全量抓取在独立目录暂存网络结果，期间归档服务仍可处理删除。发布前在锁内复核归档索引和删除记录；发现变化时丢弃过期暂存，按当前版本重新抓取一次。
 
@@ -157,16 +159,23 @@ npm run crawl -- --firecrawl --max-list-pages 1 --max-posts 1 --no-media
 ```text
 data/
   summary.json                  # 各站汇总
-  <host>/
-    api/                        # 原始接口响应（按接口/分页缓存，便于续爬与核对）
-      posts/post_<id>.json
-      list_lastPostNew_p<n>.json
-      ...
-    posts.jsonl                 # 帖子完整数据，一行一条
-    media-manifest.jsonl        # 媒体下载清单（url、本地路径、大小、类型）
-    media/                      # 正文图片
-    failures.jsonl              # 失败记录
-    report.json                 # 本次运行统计
+  runs/                         # 每次普通或增量抓取的运行报告
+  .archive-layout               # 此示例为 authenticated
+  authenticated/
+    index.html
+    posts-merged.jsonl
+    favorites.jsonl
+    deleted-posts.jsonl
+    <host>/
+      api/                        # 原始接口响应（按接口/分页缓存，便于续爬与核对）
+        posts/post_<id>.json
+        list_lastPostNew_p<n>.json
+        ...
+      posts.jsonl                 # 帖子完整数据，一行一条
+      media-manifest.jsonl        # 媒体下载清单（url、本地路径、大小、类型）
+      media/                      # 正文图片
+      failures.jsonl              # 失败记录
+      report.json                 # 本次运行统计
 ```
 
 ## 验证

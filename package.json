@@ -14,7 +14,7 @@
     "schedule-crawl": "node src/schedule-crawl.ts",
     "schedule-deleted-content-key": "node src/schedule-deleted-content-key.ts",
     "crawl": "node src/cli.ts",
-    "crawl:incremental": "node src/cli.ts --incremental --out data",
+    "crawl:incremental": "node src/cli.ts --incremental",
     "archive": "node src/cli.ts --archive --refresh",
     "cleanup-deleted": "node src/archive/cleanup-deleted.ts",
     "server": "node src/archive/archive-server-watch.ts",

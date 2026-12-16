@@ -10,6 +10,7 @@ import { pinArchiveRoot } from './incremental.ts'
 import { archiveInputRevision, fileStamp } from '../archive/publication-stamp.ts'
 
 interface PendingRun {
+  full?: boolean
   id: string
   revision: string
   sites: string[]
@@ -91,7 +92,7 @@ export async function crawlAndPublish(sites: string[], options: CrawlOptions, pr
         if (!site || site === '.' || site === '..' || path.basename(site) !== site)
           throw new Error('Invalid archive site')
         const directory = path.join(stage, site)
-        if (await fileStamp(directory) !== '-') await installSiteFiles(directory, path.join(root, site), 'incremental')
+        if (await fileStamp(directory) !== '-') await installSiteFiles(directory, path.join(root, site), run.full ? 'full' : 'incremental')
       }
       run.publication = await publishIncrementalArchive(run.sites, { ...options, archiveRoot: root }, {
         crawlIncomplete: Boolean(run.error), runId: run.id, trackIndexRename: run.tracksIndexRename,
@@ -123,6 +124,7 @@ export async function crawlAndPublish(sites: string[], options: CrawlOptions, pr
     }
     for (let attempt = 0; attempt < 3; attempt++) {
       const run: PendingRun = {
+        full: !options.incremental,
         id: randomUUID(), sites: [...new Set(sites)], reports: [], startedAt: new Date().toISOString(),
         revision: await withArchiveLock(root, async () => {
           await recoverArchiveDeletion(root)

@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
-import { archiveRootFor } from '../incremental/incremental.ts'
+import { archiveRootFor, crawlDestination } from '../incremental/incremental.ts'
 
 interface Row {
   site: string
@@ -92,9 +92,11 @@ function mb(bytes: number): string {
 
 async function main(): Promise<void> {
   const outIndex = process.argv.indexOf('--out')
-  const outDir = outIndex >= 0 ? process.argv[outIndex + 1] : archiveRootFor('data')
-  if (!outDir)
+  const requested = outIndex >= 0 ? process.argv[outIndex + 1] : 'data'
+  if (!requested)
     throw new Error('--out 需要指定统计目录')
+  const { base, managed } = crawlDestination(requested)
+  const outDir = managed ? archiveRootFor(base) : base
   const entries = await fs.readdir(outDir, { withFileTypes: true })
   const rows: Row[] = []
   for (const entry of entries) {

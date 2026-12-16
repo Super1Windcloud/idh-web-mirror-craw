@@ -4,7 +4,7 @@ import { crawlPostArchive } from './archive/archive.ts'
 import { crawlAndPublish } from './incremental/incremental-run.ts'
 import { assertTokensUsable } from './auth/check-tokens.ts'
 import { crawlSites, DEFAULT_OPTIONS, type CrawlOptions, mergePostImages } from './crawler/crawler.ts'
-import { pinArchiveRoot } from './incremental/incremental.ts'
+import { archiveRootFor, crawlDestination, pinArchiveRoot } from './incremental/incremental.ts'
 import { configuredSiteTokens, siteAuthEntries } from './auth/login.ts'
 
 interface CliArgs {
@@ -37,9 +37,9 @@ function envSites(): string[] {
 }
 
 function defaultOutDir(args: CliArgs): string {
-  if (args.archive)
-    return 'data/authenticated'
-  return process.env.CRAWL_OUT_DIR?.trim() || (args.firecrawl ? 'data-firecrawl' : 'data')
+  if (args.firecrawl) return 'data-firecrawl'
+  if (args.archive || args.incremental) return 'data'
+  return process.env.CRAWL_OUT_DIR?.trim() || 'data'
 }
 
 function parseArgs(argv: string[]): CliArgs {
@@ -134,11 +134,12 @@ function parseArgs(argv: string[]): CliArgs {
 
 function showHelp(args: CliArgs): void {
   const command = args.incremental ? 'crawl:incremental' : args.archive ? 'archive' : 'crawl'
+  const { base, managed } = crawlDestination(args.outDir ?? defaultOutDir(args))
   console.log(`Usage: npm run ${command} -- [options]
 
 Options:
   --sites <a.com,b.com>     sites to crawl (default: CRAWL_SITES from .env)
-  --out <dir>               output directory (default: ${defaultOutDir(args)})
+  --out <dir>               output base (site data: ${managed || args.incremental || args.archive ? archiveRootFor(base) : base})
   --concurrency <n>         parallel requests per site (default: ${DEFAULT_OPTIONS.concurrency})
   --interval <ms>           minimum delay between requests (default: ${DEFAULT_OPTIONS.minIntervalMs})
   --timeout <ms>            request timeout (default: ${DEFAULT_OPTIONS.timeoutMs})
@@ -184,9 +185,12 @@ async function main(): Promise<void> {
     args.options.firecrawlApiKey = apiKey
   }
 
+  const { base, managed } = crawlDestination(args.outDir ?? defaultOutDir(args))
+  if (args.firecrawl && managed)
+    throw new Error('Firecrawl 请使用独立输出目录，例如 --out data-firecrawl')
   const options: CrawlOptions = {
     ...args.options,
-    outDir: args.outDir ?? defaultOutDir(args),
+    outDir: base,
     siteAuthTokens: args.firecrawl ? undefined : configuredSiteTokens(),
     log: msg => console.log(msg),
   }
@@ -194,16 +198,16 @@ async function main(): Promise<void> {
     const requested = new Set(args.sites.map(site => site.toLowerCase()))
     await assertTokensUsable(siteAuthEntries().filter(entry => requested.has(entry.site.toLowerCase())))
   }
-  if (args.archive) {
-    await crawlPostArchive(args.sites, { ...options, outDir: args.outDir ?? await pinArchiveRoot('data') })
+  if (args.archive || (args.postsOnly && managed)) {
+    await crawlPostArchive(args.sites, { ...options, archiveRoot: await pinArchiveRoot(base) }, args.archive ? 'archive' : 'posts-only')
     return
   }
   if (args.postsOnly) {
     await mergePostImages(args.sites, options)
     return
   }
-  const reports = args.incremental
-    ? await crawlAndPublish(args.sites, options, preflight)
+  const reports = args.incremental || managed
+    ? await crawlAndPublish(args.sites, options, args.incremental ? preflight : undefined)
     : await crawlSites(args.sites, options)
 
   console.log('\n=== summary ===')

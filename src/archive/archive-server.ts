@@ -1,4 +1,4 @@
-import { pinArchiveRoot } from '../incremental/incremental.ts'
+import { crawlDestination, pinArchiveRoot } from '../incremental/incremental.ts'
 import { createReadStream, watch, type FSWatcher } from 'node:fs'
 import http from 'node:http'
 import fs from 'node:fs/promises'
@@ -36,7 +36,8 @@ async function archiveRoot(): Promise<string> {
       throw new Error('missing value for --out')
     outDir = value
   }
-  return outDir ? path.resolve(outDir) : pinArchiveRoot('data')
+  const { base, managed } = crawlDestination(outDir ?? 'data')
+  return managed ? pinArchiveRoot(base) : base
 }
 
 function contentType(file: string): string {
