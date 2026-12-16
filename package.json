@@ -6,7 +6,7 @@
   "description": "Crawl public frontend data of configured sites into a local mirror.",
   "license": "MIT",
   "scripts": {
-    "test": "vitest",
+    "test": "vitest run",
     "login": "node src/auth/login.ts",
     "check-tokens": "node src/auth/check-tokens.ts",
     "list-pages": "node src/crawler/list-pages.ts",

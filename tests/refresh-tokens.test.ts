@@ -1,6 +1,18 @@
 import { expect, test } from 'vitest'
 import type { TokenCheck } from '../src/auth/check-tokens.ts'
-import { sitesDueForLogin, tokenNeedsRefresh } from '../src/auth/refresh-tokens.ts'
+import { parseRefreshArgs, sitesDueForLogin, tokenNeedsRefresh } from '../src/auth/refresh-tokens.ts'
+
+test('refresh runs once by default and accepts the scheduled invocation', () => {
+  expect(parseRefreshArgs([]).watch).toBe(false)
+  expect(parseRefreshArgs(['--once', '--lead-minutes', '720'])).toMatchObject({ watch: false, leadMs: 43_200_000 })
+  expect(parseRefreshArgs(['--interval-minutes', '2']).watch).toBe(false)
+})
+
+test('refresh requires explicit watch mode and rejects conflicting flags', () => {
+  expect(parseRefreshArgs(['--watch'])).toMatchObject({ watch: true, intervalMs: 600_000 })
+  expect(parseRefreshArgs(['--watch', '--interval-minutes', '2']).intervalMs).toBe(120_000)
+  expect(() => parseRefreshArgs(['--once', '--watch'])).toThrow('不能同时使用')
+})
 
 function tokenExpiringIn(msFromNow: number): string {
   const payload = Buffer.from(JSON.stringify({ exp: Math.floor((Date.now() + msFromNow) / 1000) })).toString('base64url')

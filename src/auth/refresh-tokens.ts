@@ -36,7 +36,8 @@ function loadEnvFile(): void {
   }
 }
 
-function parseArgs(argv: string[]): { once: boolean, leadMs: number, intervalMs: number, help: boolean } {
+export function parseRefreshArgs(argv: string[]) {
+  let watch = false
   let once = false
   let leadMinutes = 30
   let intervalMinutes = 10
@@ -45,6 +46,8 @@ function parseArgs(argv: string[]): { once: boolean, leadMs: number, intervalMs:
     const arg = argv[index]
     if (arg === '--once')
       once = true
+    else if (arg === '--watch')
+      watch = true
     else if (arg === '--help' || arg === '-h')
       help = true
     else if (arg === '--lead-minutes')
@@ -54,11 +57,13 @@ function parseArgs(argv: string[]): { once: boolean, leadMs: number, intervalMs:
     else
       throw new Error(`未知参数 ${arg}`)
   }
+  if (once && watch)
+    throw new Error('--once 和 --watch 不能同时使用')
   if (!Number.isFinite(leadMinutes) || leadMinutes < 0)
     throw new Error('--lead-minutes 必须是非负数字')
   if (!Number.isFinite(intervalMinutes) || intervalMinutes <= 0)
     throw new Error('--interval-minutes 必须是正数')
-  return { once, leadMs: leadMinutes * MINUTE, intervalMs: intervalMinutes * MINUTE, help }
+  return { watch, leadMs: leadMinutes * MINUTE, intervalMs: intervalMinutes * MINUTE, help }
 }
 
 async function sleep(ms: number, shouldStop: () => boolean): Promise<void> {
@@ -84,19 +89,19 @@ async function refreshDue(sites: string[]): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  const options = parseArgs(process.argv.slice(2))
+  const options = parseRefreshArgs(process.argv.slice(2))
   if (options.help) {
-    console.log('Usage: npm run refresh-tokens -- [--once] [--lead-minutes 30] [--interval-minutes 10]')
+    console.log('Usage: npm run refresh-tokens -- [--once | --watch] [--lead-minutes 30] [--interval-minutes 10]')
+    console.log('默认检查一次。--watch 持续检查，按 Ctrl+C 停止。')
     return
   }
   loadEnvFile()
   let stopping = false
-  process.on('SIGINT', () => {
-    stopping = true
-  })
-  process.on('SIGTERM', () => {
-    stopping = true
-  })
+  if (options.watch) {
+    const stop = () => { stopping = true }
+    process.on('SIGINT', stop)
+    process.on('SIGTERM', stop)
+  }
   do {
     const entries = siteAuthEntries()
     const checks: TokenCheck[] = []
@@ -113,8 +118,9 @@ async function main(): Promise<void> {
     else {
       console.log('[refresh] 无需登录')
     }
-    if (options.once || stopping)
+    if (!options.watch || stopping)
       break
+    console.log(`[refresh] ${options.intervalMs / MINUTE} 分钟后再次检查，按 Ctrl+C 停止`)
     await sleep(options.intervalMs, () => stopping)
   } while (!stopping)
 }

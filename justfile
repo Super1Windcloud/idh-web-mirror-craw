@@ -9,9 +9,9 @@ default:
 typecheck:
     npm run typecheck
 
-# 运行 Vitest；不带参数时进入监听模式，可加 run 只跑一轮
-test *args:
-    npm test -- {{ args }}
+# 默认运行一轮测试，传 --watch 持续监听
+test mode='' *args:
+    npm test -- {{ if mode == "run" { "" } else { mode } }} {{ args }}
 
 # 按 .env 账号密码登录并回写 token。验证码图片交给 grok CLI 识别，失败且在交互终端时再手工输入
 login *sites:
@@ -25,7 +25,7 @@ check-tokens:
 list-pages *args:
     npm run list-pages -- {{ args }}
 
-# 每 10 分钟检查一次；到期前 30 分钟重新登录并写回 .env。验证码由 grok CLI 识别
+# 默认检查一次，传 --watch 每 10 分钟检查；到期前 30 分钟重新登录并写回 .env
 refresh-tokens *args:
     npm run refresh-tokens -- {{ args }}
 
@@ -53,7 +53,7 @@ archive *args:
 cleanup-deleted *args:
     npm run cleanup-deleted -- {{ args }}
 
-# 在 127.0.0.1 提供当前归档，端口 ARCHIVE_PORT（33333）
+# 在 127.0.0.1 持续提供当前归档，端口 ARCHIVE_PORT（33333），按 Ctrl+C 停止
 server *args:
     npm run server -- {{ args }}
 

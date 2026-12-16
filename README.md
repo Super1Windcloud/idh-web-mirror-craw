@@ -178,6 +178,17 @@ data/
       report.json                 # 本次运行统计
 ```
 
+## 命令运行方式
+
+`just server` 默认持续提供归档服务。其他命令默认完成一轮后退出。需要持续运行时使用以下命令，按 Ctrl+C 停止。
+
+| 用途 | 单次执行 | 持续运行 |
+| --- | --- | --- |
+| 测试 | `just test` | `just test --watch` |
+| 检查并按需刷新 Token | `just refresh-tokens` | `just refresh-tokens --watch` |
+
+使用 npm 时分别运行 `npm test -- --watch` 和 `npm run refresh-tokens -- --watch` 开启监听。Token 监听默认每 10 分钟检查一次，可用 `--interval-minutes` 调整。计划任务继续使用 `--once`。
+
 ## 验证
 
 ```bash
