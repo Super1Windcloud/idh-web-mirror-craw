@@ -69,9 +69,9 @@ export async function readDeletedPosts(outDir: string, archiveRoot?: string): Pr
   return posts
 }
 
-export async function readDeletedPostKeys(outDir: string): Promise<Set<string>> {
+export async function readDeletedPostKeys(outDir: string, archiveRoot?: string): Promise<Set<string>> {
   const keys = new Set<string>()
-  for (const post of await readDeletedPosts(outDir))
+  for (const post of await readDeletedPosts(outDir, archiveRoot))
     keys.add(deletedPostKey(post.site, post.id, post.contentKey))
   return keys
 }

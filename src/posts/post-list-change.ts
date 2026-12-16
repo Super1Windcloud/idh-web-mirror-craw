@@ -146,16 +146,16 @@ export interface DeletionRecord {
 export function listedVersionDeleted(live: object, records: readonly DeletionRecord[], saved: readonly object[]): boolean {
   if (records.length === 0)
     return false
-  const specific = records.filter(record => record.contentKey)
-  if (specific.some(record => record.contentKey === contentKey(live)))
+  const specific = new Set(records.map(record => record.contentKey))
+  if (specific.has(contentKey(live)))
     return true
   for (const version of saved) {
     if (changedListFields(live, version).length > 0)
       continue
-    if (specific.some(record => record.contentKey === contentKey(version)))
+    if (specific.has(contentKey(version)))
       return true
   }
-  if (!records.some(record => !record.contentKey))
+  if (!specific.has(undefined))
     return false
   if (saved.length === 0)
     return true

@@ -4,11 +4,12 @@ import path from 'node:path'
 import { readDeletedPosts, type DeletedPost } from '../posts/deleted-posts.ts'
 import { findLocalPostIds, incrementalSiteDir, writeIfAbsent } from '../incremental/incremental.ts'
 import type { LastPostNewItem, LastPostNewResponse } from '../posts/last-post-new.ts'
-import { changedListFields, contentKey, DETAIL_NAME, isPostListFile, listedVersionDeleted, savedPostResult, scrubPostList } from '../posts/post-list-change.ts'
+import { changedListFields, contentKey, isPostListFile, listedVersionDeleted, savedPostResult, scrubPostList } from '../posts/post-list-change.ts'
+import { readDetailFiles } from '../posts/detail-files.ts'
 import type { PostDetail, PostDetailResponse } from '../posts/post-detail.ts'
 import { FirecrawlAccountError, FirecrawlCrawler } from './firecrawl-crawler.ts'
 import { NativeCrawler, type RequestOptions, SiteAuthError } from './native-crawler.ts'
-import { validDetail } from './staged-files.ts'
+import { isEmptyListPage, successCode, validListPage, validRows } from './list-response.ts'
 
 export interface CrawlOptions extends RequestOptions {
   outDir: string
@@ -56,6 +57,7 @@ export interface SiteReport {
   fetchedThisRun: number
   newVersions: number
   topicPagination?: TopicScanReport[]
+  endPages: Record<string, number>
   performance?: {
     phaseWallMs: Record<CrawlPhase, number>
     requests: ReturnType<NativeCrawler['requestMetrics']>
@@ -138,10 +140,6 @@ interface Paged<T> {
   last_page?: number
   per_page?: number
   current_page?: number
-}
-
-function validPagedResponse<T>(response: ApiResponse<Paged<T>>): boolean {
-  return String(response?.code) === '0' && Array.isArray(response.result?.data)
 }
 
 function topicPaginationKey(page: Paged<unknown>): string | undefined {
@@ -256,10 +254,10 @@ export class SiteCrawler {
 
   private readonly postIds = new Set<number>()
   private readonly postIdsDone = new Set<number>()
-  private readonly deletedIds = new Set<number>()
-  private deletedRecords: DeletedPost[] = []
+  private readonly deletedById = new Map<number, DeletedPost[]>()
   private readonly localPostIds = new Set<number>()
   private readonly listedPosts = new Map<number, LastPostNewItem>()
+  private readonly endPages: Record<string, number> = {}
   private detailVersions = new Map<number, Record<string, unknown>[]>()
   private readonly invalidOriginals = new Set<number>()
   private readonly recoveredPosts = new Map<number, Record<string, unknown>[]>()
@@ -329,24 +327,11 @@ export class SiteCrawler {
     const discovery = endPhase()
 
     const ids: number[] = []
-    const newVersionIds = new Set<number>()
+    const verifyIds = new Set<number>()
     let skippedDeleted = 0
     let skippedLocal = 0
-    if (this.opts.incremental)
-      await this.loadDetailVersions()
+    await this.loadDetailVersions()
     for (const id of this.postIds) {
-      if (!this.opts.incremental) {
-        if (this.deletedIds.has(id)) {
-          skippedDeleted++
-          continue
-        }
-        if (this.localPostIds.has(id) || this.postIdsDone.has(id)) {
-          skippedLocal++
-          continue
-        }
-        ids.push(id)
-        continue
-      }
       const decision = this.classifyListed(id)
       if (decision === 'deleted') {
         skippedDeleted++
@@ -357,21 +342,22 @@ export class SiteCrawler {
         skippedLocal++
         continue
       }
-      if (decision === 'new-version') {
-        newVersionIds.add(id)
+      if (decision === 'verify') {
+        verifyIds.add(id)
         const fields = this.changedFields(id)
-        this.log(`[${this.host}] 帖子 ${id} 内容已变化（${fields.join('、')}），作为新帖归档`)
+        if (fields.length)
+          this.log(`[${this.host}] 帖子 ${id} 内容已变化（${fields.join('、')}），作为新帖归档`)
         ids.push(id)
         continue
       }
       ids.push(id)
     }
     const limited = this.opts.maxPosts > 0 ? ids.slice(0, this.opts.maxPosts) : ids
-    this.log(`[${this.host}] posts to fetch: ${limited.length} (already done: ${this.postIdsDone.size}, unchanged: ${skippedLocal}, changed: ${newVersionIds.size}, deleted: ${skippedDeleted})`)
+    this.log(`[${this.host}] posts to fetch: ${limited.length} (already done: ${this.postIdsDone.size}, unchanged: ${skippedLocal}, verify: ${verifyIds.size}, deleted: ${skippedDeleted})`)
     const postSelection = endPhase()
 
     await this.mapLimit(limited, this.opts.concurrency, async (id) => {
-      await this.crawlPost(id, newVersionIds.has(id))
+      await this.crawlPost(id, verifyIds.has(id))
     })
     const details = endPhase()
 
@@ -395,6 +381,7 @@ export class SiteCrawler {
       fetchedThisRun: this.stats.posts,
       newVersions: this.stats.newVersions,
       topicPagination,
+      endPages: this.endPages,
       performance: {
         phaseWallMs: { localRead, discovery, postSelection, details, media, localWrite },
         requests: this.http.requestMetrics(),
@@ -451,6 +438,7 @@ export class SiteCrawler {
         versions.set(id, [...existing, ...staged.filter(version => !existing.some(saved => saved.key === version.key))])
       }
     }
+    const storedIds = new Set(versions.keys())
     const previous = await readJsonl<PostDetail>(path.join(this.baseDir, 'posts.jsonl'))
     for (const row of previous) {
       if (typeof row.id !== 'number' || versions.has(row.id))
@@ -462,17 +450,17 @@ export class SiteCrawler {
     }
     const unkeyed = new Set<number>()
     const keyed = new Set<string>()
-    for (const record of this.deletedRecords) {
-      if (record.contentKey)
-        keyed.add(`${record.id}#${record.contentKey}`)
-      else
-        unkeyed.add(record.id)
+    for (const records of this.deletedById.values()) {
+      for (const record of records) {
+        if (record.contentKey)
+          keyed.add(`${record.id}#${record.contentKey}`)
+        else
+          unkeyed.add(record.id)
+      }
     }
 
     const posts: PostImageRecord[] = []
-    const covered = new Set<number>()
     for (const [id, list] of versions) {
-      covered.add(id)
       if (unkeyed.has(id))
         continue
       for (const version of list) {
@@ -483,7 +471,14 @@ export class SiteCrawler {
           posts.push(record)
       }
     }
-    const missing = [...this.postIds].filter(id => !covered.has(id) && !unkeyed.has(id))
+    const missing = [...this.postIds].filter(id => {
+      if (unkeyed.has(id)) return false
+      const listed = this.listedPosts.get(id)
+      const known = versions.get(id)
+      if (listed && this.isDeletedVersion(id, listed)) return false
+      if (!known || !storedIds.has(id)) return true
+      return !!listed && !known.some(version => changedListFields(listed, version.post).length === 0)
+    })
     const limit = this.opts.maxPosts > 0 ? Math.min(this.opts.maxPosts, missing.length) : missing.length
     await this.mapLimit(missing.slice(0, limit), this.opts.concurrency, async (id) => {
       let response: PostDetailResponse
@@ -504,9 +499,12 @@ export class SiteCrawler {
       if (!this.publicDetail(saved))
         return
       const key = contentKey(saved)
-      if (keyed.has(`${id}#${key}`))
-        return
-      await writeIfAbsent(this.outputPath(path.join(detailDir, `post_${id}.json`)), `${JSON.stringify(response, null, 1)}\n`)
+      if (keyed.has(`${id}#${key}`)) return
+      const known = versions.get(id)?.some(version => version.key === key)
+      if (known && storedIds.has(id)) return
+      const name = versions.has(id) || this.deletedById.has(id) ? `post_${id}_${key}.json` : `post_${id}.json`
+      await writeIfAbsent(this.outputPath(path.join(detailDir, name)), `${JSON.stringify(response, null, 1)}\n`)
+      if (known) return
       const record = this.toPostImage(saved, key)
       if (record)
         posts.push(record)
@@ -566,32 +564,8 @@ export class SiteCrawler {
 
   private async readImageVersions(detailDir: string): Promise<Map<number, Array<{ post: Record<string, unknown>, key: string }>>> {
     const versions = new Map<number, Array<{ post: Record<string, unknown>, key: string }>>()
-    let names: string[] = []
-    try {
-      names = await fs.readdir(detailDir)
-    }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
-        throw error
-      return versions
-    }
-    for (const name of names) {
-      const match = DETAIL_NAME.exec(name)
-      if (!match)
-        continue
-      let saved: Record<string, unknown> | null
-      try {
-        saved = savedPostResult(JSON.parse(await fs.readFile(path.join(detailDir, name), 'utf8')))
-      }
-      catch {
-        continue
-      }
-      const id = Number(match[1])
-      if (!saved || saved.id !== id)
-        continue
-      const key = contentKey(saved)
-      if (match[2] && match[2] !== key)
-        continue
+    for await (const { id, post: saved, key } of readDetailFiles(detailDir)) {
+      if (!saved || !key) continue
       const list = versions.get(id) ?? []
       if (list.some(version => version.key === key))
         continue
@@ -607,7 +581,7 @@ export class SiteCrawler {
       if (typeof post.id !== 'number')
         continue
       this.rememberRecovered(post)
-      if (this.deletedIds.has(post.id))
+      if (this.deletionRecords(post.id).some(record => !record.contentKey) || this.isDeletedVersion(post.id, post))
         continue
       this.postIdsDone.add(post.id)
       this.enqueuePostMedia(post)
@@ -636,7 +610,7 @@ export class SiteCrawler {
     }
   }
 
-  private async cachedJson<T>(filePath: string, loader: () => Promise<T>, refresh = this.opts.refresh, discover = false, valid?: (data: T) => boolean): Promise<T> {
+  private async cachedJson<T>(filePath: string, loader: () => Promise<T>, refresh = this.opts.refresh, discover = false, valid?: (data: T, cached: boolean) => boolean): Promise<T> {
     if (refresh && this.opts.incremental)
       throw new Error('incremental crawl cannot refresh existing files')
     const output = this.outputPath(filePath)
@@ -648,11 +622,11 @@ export class SiteCrawler {
           if (!valid || !this.opts.stageDir || !(error instanceof Error && error.cause instanceof SyntaxError)) throw error
         }
       }
-      if (cached !== undefined && (!valid || valid(cached)))
+      if (cached !== undefined && (!valid || valid(cached, true)) && !isEmptyListPage(path.basename(filePath), cached))
         return cached
     }
     const data = await loader()
-    if (valid && !valid(data))
+    if (valid && !valid(data, false))
       throw new Error(`Invalid API response for ${path.basename(filePath)}`)
     if (this.opts.incremental) {
       if (!discover)
@@ -660,8 +634,12 @@ export class SiteCrawler {
       return data
     }
     // Keep page lengths intact for cached pagination, while omitting deleted content on disk.
-    const cached = this.deletedIds.size && isPostListFile(path.basename(filePath))
-      ? scrubPostList(data, post => this.deletionRecords(post.id).some(record => record.contentKey === contentKey(post)))
+    if (!this.opts.stageDir && isEmptyListPage(path.basename(filePath), data)) {
+      await fs.rm(output, { force: true })
+      return data
+    }
+    const cached = this.deletedById.size && isPostListFile(path.basename(filePath))
+      ? scrubPostList(data, post => this.isDeletedVersion(post.id, post))
       : data
     await fs.mkdir(path.dirname(output), { recursive: true })
     await fs.writeFile(output, `${JSON.stringify(cached, null, 1)}\n`)
@@ -683,10 +661,12 @@ export class SiteCrawler {
       if (this.opts.incremental && file !== 'topic_classList.json' && file !== 'topic_hot.json')
         continue
       try {
-        const discover = this.opts.incremental && (file === 'topic_classList.json' || file === 'topic_hot.json')
-        const valid = this.adaptiveTopicPages && discover ? (data: unknown) => {
+        const discover = file === 'topic_classList.json' || file === 'topic_hot.json'
+        const valid = discover ? (data: unknown, cached: boolean) => {
           const response = data as ApiResponse<unknown>
-          return String(response?.code) === '0' && Array.isArray(response.result)
+          return successCode(response?.code) && Array.isArray(response.result)
+            && (!cached || response.result.length > 0)
+            && validRows(response.result, false, file === 'topic_classList.json' ? 'cateId' : 'id')
         } : undefined
         const data = await this.cachedJson(path.join(this.apiDir, file), load, this.opts.refresh, discover, valid)
         if (file === 'topic_hot.json')
@@ -701,8 +681,8 @@ export class SiteCrawler {
   }
 
   private async fetchTopics(): Promise<boolean> {
-    const hot = this.topicHotCache ?? await this.safeJson<ApiResponse<TopicRecord[]>>(path.join(this.apiDir, 'topic_hot.json'))
-    const classList = this.topicClassCache ?? await this.safeJson<ApiResponse<Array<{ cateId: number; cateName: string }>>>(path.join(this.apiDir, 'topic_classList.json'))
+    const hot = this.topicHotCache
+    const classList = this.topicClassCache
     const byId = new Map<number, TopicRecord>()
     let complete = true
     for (const topic of hot?.result ?? []) {
@@ -716,7 +696,7 @@ export class SiteCrawler {
         try {
           const res = await this.cachedJson<ApiResponse<Paged<TopicRecord>>>(path.join(this.apiDir, `topic_list_cate_${cate.cateId}_p${page}.json`), () =>
             this.http.getJson('topic/list', { page, classId: cate.cateId }), this.opts.refresh, this.opts.incremental,
-          this.adaptiveTopicPages ? validPagedResponse : undefined)
+            data => validListPage(data, page))
           const data = res.result?.data ?? []
           for (const topic of data) {
             if (typeof topic.id === 'number')
@@ -724,8 +704,10 @@ export class SiteCrawler {
           }
           errors = 0
           if (data.length === 0) {
-            if (++empty >= 2)
+            if (++empty >= 2) {
+              this.endPages[`topic-list:${cate.cateId}`] = page
               break
+            }
           }
           else {
             empty = 0
@@ -788,7 +770,7 @@ export class SiteCrawler {
           topicId,
           page,
           size: 16,
-        }), this.opts.refresh, this.opts.incremental, this.adaptiveTopicPages ? validPagedResponse : undefined)
+        }), this.opts.refresh, this.opts.incremental, (data, cached) => validListPage(data, page, cached))
       }
       catch (error) {
         empty = 0
@@ -802,9 +784,6 @@ export class SiteCrawler {
       const data = res.result?.data ?? []
       if (track && page === 1 && res.result)
         pagination = topicPaginationKey(res.result)
-      const currentPage = res.result?.current_page
-      if (track && currentPage !== undefined && Number(currentPage) !== page)
-        hadErrors = true
       for (const post of data) {
         if (typeof post?.id !== 'number') {
           if (track) hadErrors = true
@@ -815,7 +794,10 @@ export class SiteCrawler {
           topicOnly.add(post.id)
       }
       empty = data.length ? 0 : empty + 1
-      if (empty >= 2) break
+      if (empty >= 2) {
+        this.endPages[`topic-posts:${topicId}`] = page
+        break
+      }
       if (page === TOPIC_PREFIX_PAGES && previous && pagination === previous.pagination && !topicOnly.size && !hadErrors)
         return { topicId, pages, mode: 'prefix', topicOnlyIds: 0 }
     }
@@ -839,7 +821,7 @@ export class SiteCrawler {
       let data: LastPostNewItem[]
       try {
         const res = await this.cachedJson(file, () => this.http.getJson<LastPostNewResponse>('post/lastPostNew', { page, keyword: '' }),
-          this.opts.refresh, this.opts.incremental, page => String(page?.code) === '0' && Array.isArray(page.result?.data))
+          this.opts.refresh, this.opts.incremental, (data, cached) => validListPage(data, page, cached))
         data = res.result!.data
       }
       catch (error) {
@@ -857,8 +839,11 @@ export class SiteCrawler {
       }
       if (data.length === 0) {
         emptyStreak++
-        if (emptyStreak >= 2)
+        // When the feed starts with two empty pages, confirm once more before stopping.
+        if (emptyStreak >= 2 && page > 2) {
+          this.endPages.main = page
           break
+        }
       }
       else {
         emptyStreak = 0
@@ -882,8 +867,10 @@ export class SiteCrawler {
     }
 
     try {
-      const hot = await this.cachedJson<{ hotPost?: Array<{ id: number }> }>(path.join(this.apiDir, 'post_hotPost.json'), () =>
-        this.http.getJson('post/hotPost', { page: 1 }), this.opts.refresh, this.opts.incremental)
+      const hot = await this.cachedJson<{ code?: number | string, hotPost?: Array<{ id: number }> }>(path.join(this.apiDir, 'post_hotPost.json'), () =>
+        this.http.getJson('post/hotPost', { page: 1 }), this.opts.refresh, this.opts.incremental,
+        (data, cached) => (data?.code === undefined || successCode(data.code)) && validRows(data?.hotPost, cached)
+          && (!cached || !!data.hotPost?.length))
       for (const post of hot.hotPost ?? [])
         add(post)
     }
@@ -903,9 +890,12 @@ export class SiteCrawler {
 
   private async loadDeletedIds(): Promise<void> {
     const host = this.host.toLowerCase()
-    this.deletedRecords = (await readDeletedPosts(this.opts.outDir, this.opts.archiveRoot)).filter(post => post.site.toLowerCase() === host)
-    for (const post of this.deletedRecords)
-      this.deletedIds.add(post.id)
+    for (const record of await readDeletedPosts(this.opts.outDir, this.opts.archiveRoot)) {
+      if (record.site.toLowerCase() !== host) continue
+      const records = this.deletedById.get(record.id) ?? []
+      records.push(record)
+      this.deletedById.set(record.id, records)
+    }
   }
 
   private rememberRecovered(post: object): void {
@@ -919,46 +909,18 @@ export class SiteCrawler {
 
   private async loadDetailVersions(): Promise<void> {
     const dir = path.join(this.apiDir, 'posts')
-    let names: string[] = []
-    try {
-      names = await fs.readdir(dir)
-    }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
-        throw error
-      return
-    }
     const versions = new Map<number, Record<string, unknown>[]>()
-    for (const name of names) {
-      const match = DETAIL_NAME.exec(name)
-      if (!match)
-        continue
-      const id = Number(match[1])
-      let saved: Record<string, unknown> | null
-      try {
-        const data = JSON.parse(await fs.readFile(path.join(dir, name), 'utf8'))
-        saved = validDetail(data, id, match[2]) ? savedPostResult(data) : null
-      }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
-        if (!(error instanceof SyntaxError)) throw error
-        saved = null
-      }
-      if (!saved) {
-        if (!match[2]) this.invalidOriginals.add(id)
+    for await (const { id, post: saved, key, original } of readDetailFiles(dir)) {
+      if (!saved || !key) {
+        if (original) this.invalidOriginals.add(id)
         continue
       }
-      const marked = match[2]
       if (this.opts.downloadMedia && this.publicDetail(saved) && Array.isArray(saved.media)) {
-        const version = marked ?? contentKey(saved)
-        const deleted = this.deletionRecords(id).some(record => record.contentKey
-          ? record.contentKey === version
-          : !marked)
+        const deleted = this.deletionRecords(id).some(record => record.contentKey ? record.contentKey === key : original)
         if (!deleted) {
           for (const value of saved.media) {
             const url = normalizeMediaValue(value)
-            if (url)
-              this.enqueueImage(url, id, version)
+            if (url) this.enqueueImage(url, id, key)
           }
         }
       }
@@ -970,7 +932,14 @@ export class SiteCrawler {
   }
 
   private deletionRecords(id: number): DeletedPost[] {
-    return this.deletedRecords.filter(record => record.id === id)
+    return this.deletedById.get(id) ?? []
+  }
+
+  private isDeletedVersion(id: number, post: object): boolean {
+    const records = this.deletedById.get(id)
+    if (!records) return false
+    const key = contentKey(post)
+    return records.some(record => record.contentKey === key)
   }
 
   private savedSnapshots(id: number): Record<string, unknown>[] {
@@ -994,27 +963,22 @@ export class SiteCrawler {
     return (this.detailVersions.get(id) ?? []).some(version => changedListFields(live, version).length === 0)
   }
 
-  private classifyListed(id: number): 'deleted' | 'unchanged' | 'new-version' | 'fetch' {
+  private classifyListed(id: number): 'deleted' | 'unchanged' | 'verify' | 'fetch' {
     const live = this.listedPosts.get(id)
     const records = this.deletionRecords(id)
-    if (live && this.detailMatchesLive(id))
+    const hasDetail = this.detailVersions.has(id)
+    if (live && !this.opts.refresh && this.detailMatchesLive(id))
       return 'unchanged'
     if (live && listedVersionDeleted(live, records, this.deletionSnapshots(id)))
       return 'deleted'
     if (!live && records.some(record => !record.contentKey))
       return 'deleted'
-    if (this.invalidOriginals.has(id) && !records.length && !this.detailVersions.has(id))
+    if (this.invalidOriginals.has(id) && !records.length && !hasDetail)
       return 'fetch'
-    if (!live)
-      return records.length || this.localPostIds.has(id) ? 'new-version' : 'fetch'
-    if (!this.localPostIds.has(id))
-      return records.length ? 'new-version' : 'fetch'
-    const baseline = this.savedSnapshots(id)
-    if (baseline.length === 0)
-      return records.length ? 'new-version' : 'unchanged'
-    if (baseline.some(version => changedListFields(live, version).length === 0))
-      return 'unchanged'
-    return 'new-version'
+    // An index entry alone cannot establish what the current detail contains.
+    if (records.length || hasDetail || this.localPostIds.has(id) || this.recoveredPosts.has(id))
+      return 'verify'
+    return 'fetch'
   }
 
   private changedFields(id: number): string[] {
@@ -1026,20 +990,18 @@ export class SiteCrawler {
     return diffs[0] ?? []
   }
 
-  private async crawlPost(id: number, asNewVersion = false): Promise<void> {
-    if (!asNewVersion && (this.deletedIds.has(id) || (!this.invalidOriginals.has(id) && (this.postIdsDone.has(id) || this.localPostIds.has(id)))))
-      return
+  private async crawlPost(id: number, verifyVersion: boolean): Promise<void> {
     const dir = path.join(this.apiDir, 'posts')
     let res: PostDetailResponse
     try {
-      if (asNewVersion) {
+      if (verifyVersion) {
         res = await this.http.getJson<PostDetailResponse>('post/detail', { id })
         if (res.code !== 0 || res.result?.id !== id)
           throw new Error(`code=${res.code} ${res.msg ?? ''}`)
         const key = contentKey(res.result)
         if (this.deletionRecords(id).some(record => record.contentKey === key))
           return
-        if (this.savedSnapshots(id).some(saved => contentKey(saved) === key))
+        if (this.detailVersions.get(id)?.some(saved => contentKey(saved) === key))
           return
         const file = path.join(dir, `post_${id}_${key}.json`)
         if (await writeIfAbsent(this.outputPath(file), `${JSON.stringify(res, null, 1)}\n`))
@@ -1057,7 +1019,7 @@ export class SiteCrawler {
     }
     const post = res.result!
     this.enqueuePostMedia(post)
-    if (!asNewVersion && !this.postIdsDone.has(id))
+    if (!verifyVersion && !this.postIdsDone.has(id))
       await this.postsFile.append(post)
     this.postIdsDone.add(id)
     this.stats.posts++
@@ -1246,7 +1208,7 @@ export async function mergePostImages(sites: string[], options: CrawlOptions): P
 }
 
 export function comparePostImages(a: PostImageRecord, b: PostImageRecord): number {
-  return b.createTime.localeCompare(a.createTime) || a.site.localeCompare(b.site) || a.id - b.id
+  return (b.createTime ?? '').localeCompare(a.createTime ?? '') || a.site.localeCompare(b.site) || a.id - b.id
 }
 
 export async function writeMergedPostImages(posts: PostImageRecord[], options: CrawlOptions): Promise<void> {

@@ -213,8 +213,8 @@ async function main(): Promise<void> {
       + `downloaded=${(report.media.downloadedBytes / 1024 / 1024).toFixed(1)}MiB cached=${(report.media.skippedBytes / 1024 / 1024).toFixed(1)}MiB`,
     )
   }
-  if (args.incremental && reports.some(report => report.postsFailed || report.failures.some(failure => failure.kind !== 'media'))) {
-    console.error('增量抓取不完整，请检查运行报告中的 failures')
+  if (reports.some(report => report.postsFailed || report.failures.some(failure => failure.kind !== 'media'))) {
+    console.error('抓取不完整，请检查运行报告中的 failures')
     process.exitCode = 1
   }
 }

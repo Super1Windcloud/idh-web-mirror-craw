@@ -56,6 +56,13 @@ test('API 401 and 420 reject the list request', async () => {
   }
 })
 
+test('page inspection reports an API returning the wrong page', async () => {
+  const body = { code: 0, result: { data: [], total: 3, last_page: 12, per_page: 5, current_page: 1 } }
+  const page = await fetchMainListPage(entry, 2, (async () => jsonResponse(body)) as typeof fetch)
+  expect(page.ok).toBe(false)
+  expect(page.detail).toContain('current_page')
+})
+
 test('a request failure redacts the token', async () => {
   const stats = await fetchMainListPage(entry, 1, (async () => {
     throw new Error(`connect ${entry.token}`)

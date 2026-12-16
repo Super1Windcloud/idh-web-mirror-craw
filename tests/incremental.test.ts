@@ -277,6 +277,8 @@ test('runPostImages keeps local versions and does not refetch them', async () =>
     let body: unknown = { code: 0, result: [] }
     if (url.pathname.endsWith('/post/lastPostNew'))
       body = { code: 0, result: { data: [] } }
+    if (url.pathname.endsWith('/post/hotPost'))
+      body = { code: 0, hotPost: [] }
     return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
   })
   try {

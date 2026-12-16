@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import process from 'node:process'
 import type { LastPostNewResponse } from '../posts/last-post-new.ts'
 import { siteAuthEntries } from '../auth/login.ts'
+import { matchesPage, successCode } from './list-response.ts'
 
 export interface MainListPage {
   site: string
@@ -74,9 +75,13 @@ export async function fetchMainListPage(input: {
     const code = String(body?.code)
     if (code === '401' || code === '420')
       return { ...empty, detail: `API code ${code}` }
-    if (code !== '0')
+    if (!successCode(body?.code))
       return { ...empty, detail: `API code ${code}` }
     const result = body?.result
+    if (!Array.isArray(result?.data))
+      return { ...empty, detail: '缺少 result.data' }
+    if (!matchesPage(result.current_page, page))
+      return { ...empty, detail: 'result.current_page 与请求页不一致' }
     const stats = {
       total: readCount(result?.total),
       lastPage: readCount(result?.last_page),

@@ -196,6 +196,7 @@ test('archive refresh waits for the owner and replaces a cached empty list with 
   expect(merged.images[0].path).toBe(`${host}/media/picture.jpg`)
   const list = JSON.parse(await fs.readFile(path.join(api, 'list_lastPostNew_p1.json'), 'utf8'))
   expect(list.result.data[0].id).toBe(post.id)
+  await expect(fs.access(path.join(api, 'list_lastPostNew_p2.json'))).rejects.toMatchObject({ code: 'ENOENT' })
   expect(await fs.readFile(path.join(options.outDir, host, 'media', 'picture.jpg'), 'utf8')).toBe('image')
 })
 
@@ -289,6 +290,140 @@ test('main list business failures are reported and later pages are scanned', asy
   await expect(crawlSites([host], options)).rejects.toThrow('主列表抓取不完整')
   expect(pages).toContain(3)
   expect(await fs.readFile(path.join(options.outDir, host, 'posts.jsonl'), 'utf8')).toContain(post.content)
+})
+
+test.each(['topic', 'hot', 'category', 'topic-hot'])('manual increment reports invalid %s responses and continues discovery', async kind => {
+  const options = await fixture()
+  const fetch = mockSite(() => Response.json({ code: 0, result: { data: [] } }))
+  const fallback = fetch.getMockImplementation()!
+  vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+    const url = new URL(input)
+    if (url.pathname.endsWith('/topic/hot'))
+      return Response.json({ code: kind === 'topic-hot' ? 503 : 0, result: [{ id: 8 }] })
+    if (url.pathname.endsWith('/topic/classList') && kind === 'category')
+      return Response.json({ code: 0, result: [{ cateId: 2 }] })
+    if (url.pathname.endsWith('/topic/list')) {
+      const page = Number(url.searchParams.get('page'))
+      return Response.json({ code: 0, result: { current_page: page === 1 ? 9 : page, data: [] } })
+    }
+    if (url.pathname.endsWith('/post/getListByTopicId')) {
+      const { page } = JSON.parse(String(init?.body))
+      if (kind === 'topic' && page <= 2) return Response.json({ code: 503 })
+      return Response.json({ code: 0, result: { current_page: String(page), data: page === 3 ? [post] : [] } })
+    }
+    if (url.pathname.endsWith('/post/hotPost') && kind === 'hot')
+      return Response.json({ code: 503, hotPost: [] })
+    return fallback(input)
+  })
+  const [report] = await crawlAndPublish([host], options)
+  const summary = JSON.parse(await fs.readFile(path.join(options.outDir, 'summary.json'), 'utf8'))
+  expect(summary.status).toBe('partial')
+  expect(report.failures.length).toBeGreaterThan(0)
+  if (kind === 'topic') {
+    expect(report.failures.map(failure => failure.id)).toEqual(['8:1', '8:2'])
+    expect(report.fetchedThisRun).toBe(1)
+  }
+})
+
+test('wrong main page and malformed list entries fail discovery without poisoning caches', async () => {
+  const options = { ...await fixture(), incremental: false }
+  mockSite(page => Response.json({ code: 0, result: { current_page: 1, data: page === 1 ? [{}] : [post] } }))
+  await expect(crawlSites([host], options)).rejects.toThrow('主列表抓取不完整')
+  const summary = JSON.parse(await fs.readFile(path.join(options.outDir, 'summary.json'), 'utf8'))
+  expect(summary.sites[0].failures.filter((row: { kind: string }) => row.kind === 'list')).toHaveLength(4)
+  expect((await fs.readdir(path.join(options.outDir, host, 'api'))).filter(name => name.startsWith('list_lastPostNew'))).toEqual([])
+})
+
+test('ordinary crawl rechecks cached empty pages, preserves scrubbed slots and records its live end', async () => {
+  const options = { ...await fixture(), incremental: false, maxListPages: 6 }
+  const api = path.join(options.outDir, host, 'api')
+  await fs.mkdir(api, { recursive: true })
+  for (const page of [1, 2, 3, 4])
+    await fs.writeFile(path.join(api, `list_lastPostNew_p${page}.json`), JSON.stringify({ code: 0, result: { data: page <= 2 ? [{}] : [] } }))
+  const pages: number[] = []
+  mockSite(page => {
+    pages.push(page)
+    return Response.json({ code: 0, result: { current_page: page, data: page === 3 ? [post] : [] } })
+  })
+  const [report] = await crawlSites([host], options)
+  expect(pages).toEqual([3, 4, 5])
+  expect(report.endPages.main).toBe(5)
+  expect(report.fetchedThisRun).toBe(1)
+  expect(await fs.readdir(api)).not.toContain('list_lastPostNew_p4.json')
+  expect(await fs.readdir(api)).not.toContain('list_lastPostNew_p5.json')
+})
+
+test('two cached empty pages and one wrong page cannot hide a new third page', async () => {
+  const options = { ...await fixture(), incremental: false, maxListPages: 5 }
+  const api = path.join(options.outDir, host, 'api')
+  await fs.mkdir(api, { recursive: true })
+  for (const page of [1, 2, 3]) {
+    const result = { current_page: page === 3 ? 1 : page, data: page === 3 ? [{ id: 9 }] : [] }
+    await fs.writeFile(path.join(api, `list_lastPostNew_p${page}.json`), JSON.stringify({ code: 0, result }))
+  }
+  const pages: number[] = []
+  mockSite(page => {
+    pages.push(page)
+    return Response.json({ code: 0, result: { current_page: page, data: page === 3 ? [post] : [] } })
+  })
+  const [report] = await crawlSites([host], options)
+  expect(pages).toEqual([1, 2, 3, 4, 5])
+  expect(report.fetchedThisRun).toBe(1)
+  expect(JSON.parse(await fs.readFile(path.join(api, 'list_lastPostNew_p3.json'), 'utf8')).result.data).toEqual([post])
+})
+
+test('full archive refresh adds a changed version without replacing the original', async () => {
+  const options = { ...await fixture(), incremental: false, refresh: true }
+  const dir = path.join(options.outDir, host, 'api/posts')
+  const prior = { ...post, content: 'older content' }
+  await fs.mkdir(dir, { recursive: true })
+  await fs.writeFile(path.join(dir, 'post_7.json'), JSON.stringify({ code: 0, result: prior }))
+  const fetch = mockSite()
+  await crawlPostArchive([host], options)
+  await crawlPostArchive([host], options)
+  expect(fetch.mock.calls.filter(([input]) => String(input).includes('post/detail'))).toHaveLength(1)
+  const index = await fs.readFile(path.join(options.outDir, 'posts-merged.jsonl'), 'utf8')
+  expect(index).toContain(prior.content)
+  expect(index).toContain(post.content)
+  expect(await fs.readdir(dir)).toContain('post_7_' + contentKey(post) + '.json')
+})
+
+test.each(['previous', 'deleted', 'unchanged'])('ordinary refresh verifies %s content and preserves original versions', async state => {
+  const options = { ...await fixture(), incremental: false, refresh: true }
+  const dir = path.join(options.outDir, host, 'api/posts')
+  await fs.mkdir(dir, { recursive: true })
+  const prior = state === 'unchanged' ? post : { ...post, content: 'older' }
+  const original = path.join(dir, 'post_7.json')
+  if (state === 'deleted')
+    await fs.writeFile(path.join(options.outDir, 'deleted-posts.jsonl'), JSON.stringify({ site: host, id: post.id, contentKey: contentKey(prior) }))
+  else {
+    await fs.writeFile(original, JSON.stringify({ code: 0, result: prior }))
+    await fs.writeFile(path.join(options.outDir, host, 'posts.jsonl'), JSON.stringify(prior))
+  }
+  const fetch = mockSite()
+  const [report] = await crawlSites([host], options)
+  expect(fetch.mock.calls.filter(([input]) => String(input).includes('post/detail'))).toHaveLength(1)
+  expect(report.newVersions).toBe(state === 'unchanged' ? 0 : 1)
+  if (state !== 'deleted') expect(JSON.parse(await fs.readFile(original, 'utf8')).result).toEqual(prior)
+  if (state !== 'unchanged')
+    expect(JSON.parse(await fs.readFile(path.join(dir, 'post_7_' + contentKey(post) + '.json'), 'utf8')).result).toEqual(post)
+})
+
+test('an index without source data or creation time cannot suppress a changed detail or cause duplicate versions', async () => {
+  const options = await fixture()
+  const root = await pinArchiveRoot(options.outDir)
+  const old = { ...post, content: 'older' }
+  const prior = { ...old, site: host, images: [], sources: [{ site: host, id: post.id, contentKey: contentKey(old) }] }
+  await fs.mkdir(root, { recursive: true })
+  await fs.writeFile(path.join(root, 'posts-merged.jsonl'), JSON.stringify(prior) + '\n')
+  const fetch = mockSite()
+  const [first] = await crawlAndPublish([host], options)
+  expect(first.fetchedThisRun).toBe(1)
+  const merged = await fs.readFile(path.join(root, 'posts-merged.jsonl'), 'utf8')
+  expect(merged).toContain(post.content)
+  expect(merged).toContain(old.content)
+  expect((await crawlAndPublish([host], options))[0].fetchedThisRun).toBe(0)
+  expect(fetch.mock.calls.filter(([input]) => String(input).includes('post/detail'))).toHaveLength(1)
 })
 
 test('site timing separates request attempts, retry waits and media skips', async () => {

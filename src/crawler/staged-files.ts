@@ -3,6 +3,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { writeAtomic } from '../shared/atomic-file.ts'
 import { contentKey, DETAIL_NAME, savedPostResult } from '../posts/post-list-change.ts'
+import { isEmptyListPage } from './list-response.ts'
 
 export function validDetail(data: unknown, id: number, key?: string): boolean {
   const saved = savedPostResult(data)
@@ -76,7 +77,11 @@ export async function installSiteFiles(from: string, to: string, mode: 'incremen
       continue
     }
     if ((directory === 'site' && entry.name === 'report.json') || (mode === 'archive' && directory === 'api')) {
-      await writeAtomic(target, await fs.readFile(staged, 'utf8'))
+      const text = await fs.readFile(staged, 'utf8')
+      if (directory === 'api' && isEmptyListPage(entry.name, JSON.parse(text)))
+        await fs.rm(target, { force: true })
+      else
+        await writeAtomic(target, text)
       continue
     }
     const info = await fs.stat(target).catch((error: NodeJS.ErrnoException) => {

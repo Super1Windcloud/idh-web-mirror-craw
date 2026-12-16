@@ -7,7 +7,8 @@ import { archiveInputRevision, fileStamp, publicationStamp } from './publication
 import { withArchiveLock } from './archive-lock.ts'
 import { comparePostImages, type CrawlOptions, type PostImageRecord, isVideoPath, mediaRelativePath, postTags, SiteCrawler } from '../crawler/crawler.ts'
 import { crawlWorkDir, installSiteFiles } from '../crawler/staged-files.ts'
-import { readDeletedPosts, recordDeletedPosts, type DeletedPost } from '../posts/deleted-posts.ts'
+import { deletedPostKey, readDeletedPostKeys, recordDeletedPosts, type DeletedPost } from '../posts/deleted-posts.ts'
+import { readDetailFiles } from '../posts/detail-files.ts'
 import { cleanupResidue } from './deleted-residue.ts'
 import { archiveRootFor } from '../incremental/incremental.ts'
 import { groupIndexes, orderByPreferredSite } from './content-similarity.ts'
@@ -449,19 +450,6 @@ async function copyIfAbsent(from: string, to: string): Promise<void> {
   }
 }
 
-async function readStoredPost(file: string): Promise<StoredPost | null> {
-  let parsed: { result?: StoredPost } & StoredPost
-  try {
-    parsed = JSON.parse(await fs.readFile(file, 'utf8')) as { result?: StoredPost } & StoredPost
-  }
-  catch {
-    return null
-  }
-  if (!parsed || typeof parsed !== 'object' || ('code' in parsed && parsed.code !== 0)) return null
-  const post = parsed.result && typeof parsed.result === 'object' ? parsed.result : parsed
-  return typeof post.id === 'number' ? post : null
-}
-
 function hostRoots(outDir: string, archiveRoot: string, host: string): string[] {
   const roots = [path.join(archiveRoot, host)]
   const outside = path.join(path.resolve(outDir), host)
@@ -483,31 +471,14 @@ async function loadSiteVersions(outDir: string, archiveRoot: string, host: strin
   const originalDetailIds = new Set<number>()
   for (const root of hostRoots(outDir, archiveRoot, host)) {
     const detailDir = path.join(root, 'api', 'posts')
-    let names: string[] = []
-    try {
-      names = await fs.readdir(detailDir)
-    }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
-        throw error
-    }
-    for (const name of names) {
-      const match = DETAIL_NAME.exec(name)
-      if (!match)
-        continue
-      const file = path.join(detailDir, name)
-      const post = await readStoredPost(file)
-      if (!post || post.id !== Number(match[1]))
-        continue
-      const key = contentKey(post)
-      if (match[2] && match[2] !== key)
-        continue
+    for await (const { post, key, original, file } of readDetailFiles(detailDir)) {
+      if (!post || !key || typeof post.id !== 'number') continue
       const identity = `${post.id}#${key}`
       if (seen.has(identity))
         continue
       seen.add(identity)
-      if (!match[2]) originalDetailIds.add(post.id)
-      versions.push({ post, contentKey: key, original: !match[2], file })
+      if (original) originalDetailIds.add(post.id)
+      versions.push({ post, contentKey: key, original, file })
     }
     let text = ''
     try {
@@ -617,18 +588,10 @@ function mergedIdentities(post: ArchiveInput): string[] {
   return [...keys]
 }
 
-function identityTombstoned(identity: { site: string, id: number, contentKey?: string }, records: readonly DeletedPost[]): boolean {
-  const mine = records.filter(record => record.site.toLowerCase() === identity.site.toLowerCase() && record.id === identity.id)
-  if (!identity.contentKey)
-    return mine.some(record => !record.contentKey)
-  return mine.some(record => record.contentKey === identity.contentKey)
-}
-
-function versionIsDeleted(version: StoredVersion, site: string, records: readonly DeletedPost[]): boolean {
-  const mine = records.filter(record => record.site.toLowerCase() === site && record.id === version.post.id)
-  if (mine.some(record => record.contentKey === version.contentKey))
-    return true
-  return version.original && mine.some(record => !record.contentKey)
+function versionIsDeleted(version: StoredVersion, site: string, keys: ReadonlySet<string>): boolean {
+  const id = version.post.id!
+  return keys.has(deletedPostKey(site, id, version.contentKey))
+    || (version.original && keys.has(deletedPostKey(site, id)))
 }
 
 export async function publishIncrementalArchive(sites: string[], options: CrawlOptions, { crawlIncomplete = false, runId, trackIndexRename = false }: { crawlIncomplete?: boolean; runId?: string; trackIndexRename?: boolean } = {}): Promise<'published' | 'unchanged' | 'incomplete'> {
@@ -649,7 +612,7 @@ export async function publishIncrementalArchive(sites: string[], options: CrawlO
       cached.stamp === await publicationStamp(options.outDir, archiveRoot, selected, cached.missing))
     return 'unchanged'
   const missing = new Set<string>()
-  const deleted = await readDeletedPosts(options.outDir, archiveRoot)
+  const deleted = await readDeletedPostKeys(options.outDir, archiveRoot)
   const mergedPath = path.join(archiveRoot, 'posts-merged.jsonl')
   let mergedText = ''
   try {
@@ -678,7 +641,7 @@ export async function publishIncrementalArchive(sites: string[], options: CrawlO
   let archiveChanged = false
   for (const post of existing) {
     const sources = rowSources(post)
-    const live = sources.filter(source => !identityTombstoned(source, deleted))
+    const live = sources.filter(source => !deleted.has(mergedIdentity(source)))
     if (live.length === sources.length) {
       kept.push(post)
       continue
@@ -925,7 +888,7 @@ async function deleteArchivePostsUnlocked(outDir: string, sources: ArchiveSource
   }
   if (!present.length) return []
 
-  const deleted = await readDeletedPosts(root, root)
+  const deleted = await readDeletedPostKeys(root, root)
   const keptKeys = new Set(keptPosts.flatMap(mergedIdentities))
   const keptImages = new Set<string>()
   for (const [site, versions] of local) {
@@ -952,7 +915,7 @@ async function deleteArchivePostsUnlocked(outDir: string, sources: ArchiveSource
     const base = mergedIdentity({ site: identity.site, id: identity.id })
     const identityKey = identity.contentKey ?? await sourceContentKey(root, identity)
     const exact = mergedIdentity({ ...identity, contentKey: identityKey })
-    if (requested.has(base) || tombstones.has(exact) || identityTombstoned({ ...identity, contentKey: identityKey }, deleted))
+    if (requested.has(base) || tombstones.has(exact) || deleted.has(exact))
       continue
     if (!keptKeys.has(exact) && (identity.contentKey || !keptKeys.has(base)))
       throw new Error(`无法恢复分组中未删除的版本 ${exact}，已保留原归档`)
