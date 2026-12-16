@@ -103,7 +103,7 @@ function parseArgs(argv: string[]): CliArgs {
         args.options.maxPosts = Number(next())
         break
       case '--max-comment-pages':
-        args.options.maxCommentPages = Number(next())
+        next() // Accept the obsolete option in existing command lines.
         break
       case '--max-list-pages':
         args.options.maxListPages = Number(next())
@@ -140,13 +140,12 @@ Options:
   --timeout <ms>            request timeout (default: ${DEFAULT_OPTIONS.timeoutMs})
   --retries <n>             retries per request (default: ${DEFAULT_OPTIONS.retries})
   --max-posts <n>           limit posts per site (0 = all)
-  --max-comment-pages <n>   comment pages per post (default: 200)
   --max-list-pages <n>      list pages per feed (default: 4000)
   --refresh                 ignore API caches (list caches only in posts and archive modes)
   --incremental             add missing posts; same id with changed fields is archived as a new post
   --parallel-sites          crawl up to two sites at a time in incremental mode
   --adaptive-topic-pages    alternate full scans with topic prefixes when coverage is confirmed
-  --posts-only              merge public posts and their images, skip comments
+  --posts-only              merge public posts and their images
   --archive                 crawl public post images and build a deduplicated offline HTML page
   --no-media                skip media downloads
   --no-video                skip video downloads
@@ -205,7 +204,7 @@ async function main(): Promise<void> {
   console.log('\n=== summary ===')
   for (const report of reports) {
     console.log(
-      `${report.site}: fetched=${report.fetchedThisRun} changedVersions=${report.newVersions} localPosts=${report.posts} listed=${report.postIds} comments=${report.comments} users=${report.users} postsFailed=${report.postsFailed} failures=${report.failures.length} `
+      `${report.site}: fetched=${report.fetchedThisRun} changedVersions=${report.newVersions} localPosts=${report.posts} listed=${report.postIds} users=${report.users} postsFailed=${report.postsFailed} failures=${report.failures.length} `
       + `media=${report.media.downloaded} skipped=${report.media.skipped} failed=${report.media.failed} `
       + `bytes=${(report.media.bytes / 1024 / 1024).toFixed(1)}MB`,
     )

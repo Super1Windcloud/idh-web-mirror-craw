@@ -5,7 +5,6 @@ import process from 'node:process'
 interface Row {
   site: string
   posts: number
-  comments: number
   users: number
   topics: number
   mediaFiles: number
@@ -52,7 +51,6 @@ async function walk(dir: string): Promise<Array<{ file: string; bytes: number }>
 
 async function summarizeSite(baseDir: string, site: string): Promise<Row> {
   const posts = await readJsonl<{ topicId?: number; topicInfo?: { topicName?: string } }>(path.join(baseDir, 'posts.jsonl'))
-  const comments = await readJsonl<unknown>(path.join(baseDir, 'comments.jsonl'))
   const users = await readJsonl<unknown>(path.join(baseDir, 'users.jsonl'))
 
   const topicNames = new Map<number, string>()
@@ -81,7 +79,6 @@ async function summarizeSite(baseDir: string, site: string): Promise<Row> {
   return {
     site,
     posts: posts.length,
-    comments: comments.length,
     users: users.length,
     topics: topicNames.size,
     mediaFiles: mediaFiles.length,
@@ -108,7 +105,7 @@ async function main(): Promise<void> {
 
   for (const row of rows) {
     console.log(`\n=== ${row.site} ===`)
-    console.log(`帖子: ${row.posts}  评论: ${row.comments}  用户: ${row.users}  话题: ${row.topics}`)
+    console.log(`帖子: ${row.posts}  用户: ${row.users}  话题: ${row.topics}`)
     console.log(`媒体: ${row.mediaFiles} 个文件, ${mb(row.mediaBytes)}`)
     for (const [ext, info] of Object.entries(row.byKind).sort((a, b) => b[1].bytes - a[1].bytes))
       console.log(`  ${ext}: ${info.files} 个, ${mb(info.bytes)}`)

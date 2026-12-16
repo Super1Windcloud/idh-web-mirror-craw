@@ -45,7 +45,7 @@ schedule-crawl *args:
 schedule-deleted-content-key *args:
     npm run schedule-deleted-content-key -- {{ args }}
 
-# 全量抓取列表、详情、评论和媒体到 CRAWL_OUT_DIR（默认 data），重复执行续爬
+# 全量抓取列表、详情和媒体到 CRAWL_OUT_DIR（默认 data），重复执行续爬
 crawl *args:
     npm run crawl -- {{ args }}
 
@@ -53,7 +53,7 @@ crawl *args:
 crawl-incremental *args:
     npm run crawl:incremental -- {{ args }}
 
-# 刷新公开列表，合并帖子正文和图片到 posts-merged.jsonl，跳过评论与视频
+# 刷新公开列表，合并帖子正文和图片到 posts-merged.jsonl，跳过视频
 crawl-posts *args:
     npm run crawl:posts -- {{ args }}
 
@@ -73,7 +73,7 @@ server *args:
 crawl-firecrawl *args:
     npm run crawl:firecrawl -- {{ args }}
 
-# 统计帖子、评论、用户、媒体和话题，写入 <目录>/stats.json
+# 统计帖子、用户、媒体和话题，写入 <目录>/stats.json
 stats out='data':
     npm run stats -- --out {{ out }}
 

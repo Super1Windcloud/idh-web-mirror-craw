@@ -51,8 +51,7 @@ npm run login -- yq141.com
 
 - 话题分类、热门话题、话题详情、公告、站点配置、友情链接
 - 帖子列表（全站最新 + 各话题分页）、热门帖、帖子详情
-- 帖子评论（逐帖分页）
-- 帖子/评论中出现的用户公开资料（uid、昵称、头像、等级、简介等）
+- 帖子中出现的用户公开资料（uid、昵称、头像、等级、简介等）
 - 图片 / 视频 / 头像等媒体文件
 
 抓取流程不调用完整用户资料和私信接口。图文导出继续按公开发布状态筛选帖子。
@@ -76,7 +75,7 @@ npm run crawl
 | `--max-posts`   | 每站最多抓多少帖子（0 为全部） | `0`                       |
 | `--refresh`     | 忽略本地接口缓存，强制重新请求 | 关闭                      |
 
-支持断点续爬：重复执行同一条命令即可补齐未完成的帖子、评论与媒体。
+支持断点续爬：重复执行同一条命令即可补齐未完成的帖子与媒体。
 
 ### 增量抓取
 
@@ -88,9 +87,9 @@ npm run crawl:incremental
 
 增量任务在独立目录暂存网络结果，提交时复核归档和删除记录。同编号的新版本按内容指纹保存，缺图可补下载。发布缓存通过文件元数据检查输入、输出和缺失图片，输入无变化时跳过详情正文和 HTML 的读取。带 `--refresh` 的全量归档可重新生成页面。
 
-每次增量运行的结果写入 `runs/<runId>.json`，`summary.json` 保存最近一次结果。`fetchedThisRun` 为本轮完成抓取的帖子数，`newVersions` 为本轮新写入的同编号变更版本数，`media.downloaded` 为本轮下载数。部分请求失败时，`status` 为 `partial`，`publication` 单独记录归档是否发布。仅媒体失败仍允许正常退出，列表、详情或评论请求失败时增量命令返回非零退出码。
+每次增量运行的结果写入 `runs/<runId>.json`，`summary.json` 保存最近一次结果。`fetchedThisRun` 为本轮完成抓取的帖子数，`newVersions` 为本轮新写入的同编号变更版本数，`media.downloaded` 为本轮下载数。部分请求失败时，`status` 为 `partial`，`publication` 单独记录归档是否发布。仅媒体失败仍允许正常退出，列表或详情请求失败时增量命令返回非零退出码。
 
-详情写入前校验响应码和帖子编号。仅在话题或热门列表出现的已知编号会通过详情指纹核对版本。评论失败时，站点目录的 `pending-comments.json` 记录编号和版本指纹。下轮确认原版本仍有效后，复用成功的分页并补抓失败页。原版本已删除或编号已换版时停止补抓。
+详情写入前校验响应码和帖子编号。仅在话题或热门列表出现的已知编号会通过详情指纹核对版本。全量和增量抓取均不请求评论列表，也不再下载评论图片或补抓历史评论。
 
 定时核对会恢复中断的删除事务，清除无指纹的旧记录和精确匹配的本地副本，并修复合并索引中仍带有已删除指纹的来源。删除记录含损坏行、非法站点、编号或指纹时，任务报告行号并停止，保留原文件。
 
@@ -104,7 +103,7 @@ npm run crawl:posts
 
 刷新目标站点的公开帖子列表，复用已有帖子详情和正文图片，补抓缺失的详情与图片。历史帖子从列表消失时重新核对公开详情，仍可读取的帖子也会纳入。汇总写入 `data/posts-merged.jsonl`，按发布时间倒序，每行包含 `site`、`id`、`createTime`、`title`、`content` 和 `images`。图片路径相对输出目录，资源获取失败时保留原始 URL，`path` 为 `null`。同一站点按帖子 ID 去重，跨站保留各自来源。
 
-此命令跳过评论、头像和视频下载，使用已有的 `data/<host>/media/` 保存图片。
+此命令跳过头像和视频下载，使用已有的 `data/<host>/media/` 保存图片。
 
 ### 一键生成离线图文 HTML
 
@@ -138,14 +137,14 @@ HTML 按正文去重，以最新一篇为展示记录，保留各来源帖子 ID
 npm run stats -- --out data
 ```
 
-输出每站帖子/评论/用户/媒体数量、体积与话题分布，并写入 `data/stats.json`。
+输出每站帖子/用户/媒体数量、体积与话题分布，并写入 `data/stats.json`。
 
 ### Firecrawl 版本
 
 Firecrawl 密钥从 `.env` 的 `FIRECRAWL_API_KEY` 读取，兼容旧的 `API_KEY`。
 
 ```bash
-npm run crawl:firecrawl -- --max-list-pages 1 --max-posts 1 --max-comment-pages 1 --no-media
+npm run crawl:firecrawl -- --max-list-pages 1 --max-posts 1 --no-media
 ```
 
 此命令使用 Firecrawl Scrape API 获取公开 GET 接口的原始 JSON，POST 查询和媒体下载仍直连站点。默认输出到 `data-firecrawl`，沿用上表参数、输出结构和本地断点续爬。每次未命中本地缓存的 GET 会发起 Firecrawl 请求，`--max-posts` 只限制帖子详情数量，列表发现仍由 `--max-list-pages` 控制。
@@ -158,13 +157,11 @@ data/
   <host>/
     api/                        # 原始接口响应（按接口/分页缓存，便于续爬与核对）
       posts/post_<id>.json
-      comments/post_<id>_p<n>.json
       list_lastPostNew_p<n>.json
       topic_<id>.json
       ...
     posts.jsonl                 # 帖子完整数据，一行一条
-    comments.jsonl              # 评论完整数据，一行一条
-    users.jsonl                 # 由帖子/评论聚合出的公开用户资料
+    users.jsonl                 # 由帖子聚合出的公开用户资料
     media-manifest.jsonl        # 媒体下载清单（url、本地路径、大小、类型）
     media/                      # 图片、视频、头像
     failures.jsonl              # 失败记录

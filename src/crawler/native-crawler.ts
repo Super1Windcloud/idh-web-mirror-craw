@@ -9,7 +9,7 @@ export interface RequestOptions {
   retries: number
 }
 
-export type RequestGroup = 'mainList' | 'topicDirectory' | 'topicPosts' | 'postDetail' | 'comments' | 'media' | 'otherApi'
+export type RequestGroup = 'mainList' | 'topicDirectory' | 'topicPosts' | 'postDetail' | 'media' | 'otherApi'
 
 export interface RequestMetrics {
   operations: number
@@ -30,7 +30,6 @@ function apiGroup(apiPath: string): RequestGroup {
     case 'topic/detail': return 'topicDirectory'
     case 'post/getListByTopicId': return 'topicPosts'
     case 'post/detail': return 'postDetail'
-    case 'comment/list': return 'comments'
     default: return 'otherApi'
   }
 }

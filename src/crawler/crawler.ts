@@ -9,7 +9,6 @@ import type { PostDetail, PostDetailResponse, PostDetailUser } from '../posts/po
 import { FirecrawlAccountError, FirecrawlCrawler } from './firecrawl-crawler.ts'
 import { NativeCrawler, type RequestOptions, SiteAuthError } from './native-crawler.ts'
 import { validDetail } from './staged-files.ts'
-import { writeAtomic } from '../shared/atomic-file.ts'
 
 export interface CrawlOptions extends RequestOptions {
   outDir: string
@@ -21,7 +20,6 @@ export interface CrawlOptions extends RequestOptions {
   downloadMedia: boolean
   includeVideo: boolean
   maxPosts: number
-  maxCommentPages: number
   maxListPages: number
   incremental: boolean
   firecrawlApiKey?: string
@@ -29,7 +27,7 @@ export interface CrawlOptions extends RequestOptions {
   log: (msg: string) => void
 }
 
-type CrawlPhase = 'localRead' | 'discovery' | 'postSelection' | 'detailsAndComments' | 'media' | 'localWrite'
+type CrawlPhase = 'localRead' | 'discovery' | 'postSelection' | 'details' | 'media' | 'localWrite'
 
 interface TopicScanBaseline {
   fullAt: string
@@ -57,7 +55,6 @@ export interface SiteReport {
   postsFailed: number
   fetchedThisRun: number
   newVersions: number
-  comments: number
   users: number
   topicPagination?: TopicScanReport[]
   performance?: {
@@ -83,7 +80,6 @@ export const DEFAULT_OPTIONS: Omit<CrawlOptions, 'outDir' | 'log'> = {
   downloadMedia: true,
   includeVideo: true,
   maxPosts: 0,
-  maxCommentPages: 200,
   maxListPages: 4000,
   incremental: false,
 }
@@ -148,16 +144,6 @@ function topicPaginationKey(page: Paged<unknown>): string | undefined {
   const indicators = [page.last_page, page.per_page, page.total]
   if (indicators.every(value => Number.isSafeInteger(value) && value! >= 0) && page.per_page! > 0)
     return indicators.join(':')
-}
-
-interface CommentRecord {
-  id: string | number
-  postId?: string | number
-  uid?: string | number
-  content?: string
-  img?: string
-  userInfo?: { uid?: number; username?: string; avatar?: string; intro?: string; vip?: number; level?: number; gender?: number }
-  [key: string]: unknown
 }
 
 interface TopicRecord {
@@ -264,7 +250,6 @@ export class SiteCrawler {
   private readonly http: NativeCrawler
   private readonly log: (msg: string) => void
   private readonly postsFile: JsonlFile
-  private readonly commentsFile: JsonlFile
   private readonly usersFile: JsonlFile
   private readonly mediaFile: JsonlFile
   private readonly failuresFile: JsonlFile
@@ -277,9 +262,7 @@ export class SiteCrawler {
   private readonly listedPosts = new Map<number, LastPostNewItem>()
   private detailVersions = new Map<number, Record<string, unknown>[]>()
   private readonly invalidOriginals = new Set<number>()
-  private readonly pendingComments = new Map<number, string>()
   private readonly recoveredPosts = new Map<number, Record<string, unknown>[]>()
-  private readonly commentIdsDone = new Set<string>()
   private readonly users = new Map<number, Record<string, unknown>>()
   private readonly mediaTasks: MediaItem[] = []
   private readonly mediaSeen = new Map<string, MediaItem>()
@@ -292,7 +275,6 @@ export class SiteCrawler {
     posts: 0,
     postsFailed: 0,
     newVersions: 0,
-    comments: 0,
     mediaDiscovered: 0,
     mediaDownloaded: 0,
     mediaSkipped: 0,
@@ -313,7 +295,6 @@ export class SiteCrawler {
       : new NativeCrawler(origin, opts, opts.siteAuthTokens?.get(host.toLowerCase()))
     const output = this.outputPath(this.baseDir)
     this.postsFile = new JsonlFile(path.join(output, 'posts.jsonl'))
-    this.commentsFile = new JsonlFile(path.join(output, 'comments.jsonl'))
     this.usersFile = new JsonlFile(path.join(output, 'users.jsonl'))
     this.mediaFile = new JsonlFile(path.join(output, 'media-manifest.jsonl'))
     this.failuresFile = new JsonlFile(path.join(output, 'failures.jsonl'))
@@ -392,32 +373,16 @@ export class SiteCrawler {
     this.log(`[${this.host}] posts to fetch: ${limited.length} (already done: ${this.postIdsDone.size}, unchanged: ${skippedLocal}, changed: ${newVersionIds.size}, deleted: ${skippedDeleted})`)
     const postSelection = endPhase()
 
-    const pendingFile = path.join(this.baseDir, 'pending-comments.json')
-    const pending = this.opts.incremental ? await this.readCache<[number, string][]>(pendingFile) ?? [] : []
-    for (const [id, key] of pending) {
-      if (!Number.isSafeInteger(id) || id < 0 || typeof key !== 'string' || !/^[a-f0-9]{16}$/.test(key))
-        throw new Error('Invalid pending comment record')
-      this.pendingComments.set(id, key)
-    }
-    try {
-      for (const [id, key] of pending)
-        await this.resumeComments(id, key)
-      await this.mapLimit(limited, this.opts.concurrency, async (id) => {
-        await this.crawlPost(id, newVersionIds.has(id))
-      })
-    }
-    finally {
-      if (this.opts.incremental && (pending.length || this.pendingComments.size))
-        await writeAtomic(this.outputPath(pendingFile), JSON.stringify([...this.pendingComments]))
-    }
-    const detailsAndComments = endPhase()
+    await this.mapLimit(limited, this.opts.concurrency, async (id) => {
+      await this.crawlPost(id, newVersionIds.has(id))
+    })
+    const details = endPhase()
 
     if (this.opts.downloadMedia)
       await this.downloadMedia()
     const media = endPhase()
 
     await this.postsFile.flush()
-    await this.commentsFile.flush()
     await this.usersFile.flush()
     await this.mediaFile.flush()
     await this.failuresFile.flush()
@@ -434,11 +399,10 @@ export class SiteCrawler {
       postsFailed: this.stats.postsFailed,
       fetchedThisRun: this.stats.posts,
       newVersions: this.stats.newVersions,
-      comments: this.commentIdsDone.size,
       users: this.users.size,
       topicPagination,
       performance: {
-        phaseWallMs: { localRead, discovery, postSelection, detailsAndComments, media, localWrite },
+        phaseWallMs: { localRead, discovery, postSelection, details, media, localWrite },
         requests: this.http.requestMetrics(),
       },
       media: {
@@ -456,7 +420,7 @@ export class SiteCrawler {
       await writeIfAbsent(reportPath, reportBody)
     else
       await fs.writeFile(reportPath, reportBody)
-    this.log(`[${this.host}] done: posts=${report.posts} comments=${report.comments} users=${report.users} media=${report.media.downloaded}/${report.media.discovered}`)
+    this.log(`[${this.host}] done: posts=${report.posts} users=${report.users} media=${report.media.downloaded}/${report.media.discovered}`)
     return report
   }
 
@@ -652,22 +616,14 @@ export class SiteCrawler {
       this.postIdsDone.add(post.id)
       this.enqueuePostMedia(post)
     }
-    const comments = await readJsonl<CommentRecord>(path.join(this.baseDir, 'comments.jsonl'))
-    for (const comment of comments) {
-      const postId = Number(comment.postId)
-      if (Number.isInteger(postId) && this.deletedIds.has(postId))
-        continue
-      this.commentIdsDone.add(String(comment.id))
-      this.enqueueCommentMedia(comment)
-    }
     const users = await readJsonl<Record<string, unknown>>(path.join(this.baseDir, 'users.jsonl'))
     for (const user of users) {
       const uid = Number(user.uid)
       if (Number.isFinite(uid))
         this.users.set(uid, user)
     }
-    if (posts.length || comments.length)
-      this.log(`[${this.host}] resume: ${posts.length} posts, ${comments.length} comments, ${users.length} users on disk`)
+    if (posts.length)
+      this.log(`[${this.host}] resume: ${posts.length} posts, ${users.length} users on disk`)
   }
 
   private async readCache<T>(filePath: string): Promise<T | undefined> {
@@ -1144,91 +1100,17 @@ export class SiteCrawler {
     }
     const post = res.result!
     if (post.userInfo)
-      this.collectUser(post.userInfo, 'post')
+      this.collectUser(post.userInfo)
     this.enqueuePostMedia(post)
-    if (!asNewVersion && !await this.finishPostComments(post)) return
+    if (!asNewVersion && !this.postIdsDone.has(id))
+      await this.postsFile.append(post)
     this.postIdsDone.add(id)
     this.stats.posts++
     if (this.stats.posts % 25 === 0)
-      this.log(`[${this.host}] posts: ${this.stats.posts}/${this.postIds.size}, comments: ${this.stats.comments}, media: ${this.stats.mediaDiscovered}`)
+      this.log(`[${this.host}] posts: ${this.stats.posts}/${this.postIds.size}, media: ${this.stats.mediaDiscovered}`)
   }
 
-  private async resumeComments(id: number, key: string): Promise<void> {
-    const saved = this.detailVersions.get(id)?.find(row => contentKey(row) === key)
-    if (!saved || this.deletionRecords(id).some(row => !row.contentKey || row.contentKey === key)) {
-      this.pendingComments.delete(id)
-      return
-    }
-    // Comments carry only the numeric ID. Confirm its owner before continuing an older page.
-    try {
-      const current = await this.http.getJson<PostDetailResponse>('post/detail', { id })
-      if (current.code !== 0 || current.result?.id !== id)
-        throw new Error(`code=${current.code} ${current.msg ?? ''}`)
-      if (contentKey(current.result) !== key) {
-        this.log(`[${this.host}] 帖子 ${id} 已换版，停止补抓旧版评论`)
-        this.pendingComments.delete(id)
-        return
-      }
-    }
-    catch (error) {
-      this.stats.postsFailed++
-      this.recordFailure('post-comments', id, error)
-      return
-    }
-    await this.finishPostComments({ ...saved, id })
-  }
-
-  private async finishPostComments(post: { id: number }): Promise<boolean> {
-    const id = post.id
-    try {
-      await this.crawlComments(id)
-    }
-    catch (error) {
-      this.pendingComments.set(id, contentKey(post))
-      this.stats.postsFailed++
-      this.recordFailure('post-comments', id, error)
-      return false
-    }
-    if (!this.postIdsDone.has(id)) await this.postsFile.append(post)
-    this.postIdsDone.add(id)
-    this.pendingComments.delete(id)
-    return true
-  }
-
-  private async crawlComments(postId: number): Promise<void> {
-    for (let page = 1; page <= this.opts.maxCommentPages; page++) {
-      const file = path.join(this.apiDir, 'comments', `post_${postId}_p${page}.json`)
-      let res: ApiResponse<Paged<CommentRecord>>
-      try {
-        res = await this.cachedJson(file, () => this.http.getJson('comment/list', { postId, page }),
-          this.opts.refresh, false, validPagedResponse<CommentRecord>)
-      }
-      catch (error) {
-        this.recordFailure('comment', `${postId}:${page}`, error)
-        throw error
-      }
-      const data = res.result?.data ?? []
-      if (data.length === 0)
-        return
-      let added = 0
-      for (const comment of data) {
-        const key = String(comment.id)
-        if (this.commentIdsDone.has(key))
-          continue
-        this.commentIdsDone.add(key)
-        this.stats.comments++
-        added++
-        await this.commentsFile.append(comment)
-        if (comment.userInfo)
-          this.collectUser(comment.userInfo, 'comment')
-        this.enqueueCommentMedia(comment)
-      }
-      if (added === 0 && !this.pendingComments.has(postId))
-        return
-    }
-  }
-
-  private collectUser(info: PostDetailUser | NonNullable<CommentRecord['userInfo']>, source: string): void {
+  private collectUser(info: PostDetailUser): void {
     const uid = Number(info.uid)
     if (!Number.isFinite(uid) || uid <= 0)
       return
@@ -1238,8 +1120,8 @@ export class SiteCrawler {
       if (value !== null && value !== undefined && value !== '' && value !== ' ')
         next[key] = value
     }
-    const counts = (next.counts as Record<string, number> | undefined) ?? { post: 0, comment: 0 }
-    counts[source] = (counts[source] ?? 0) + 1
+    const counts = (next.counts as Record<string, number> | undefined) ?? { post: 0 }
+    counts.post = (counts.post ?? 0) + 1
     next.counts = counts
     this.users.set(uid, next)
   }
@@ -1298,15 +1180,6 @@ export class SiteCrawler {
       this.enqueueMedia(avatar, 'user-avatar', post.id)
     if (post.topicInfo)
       this.enqueueTopicMedia(post.topicInfo, post.id)
-  }
-
-  private enqueueCommentMedia(comment: CommentRecord): void {
-    const img = normalizeMediaValue(comment.img)
-    if (img)
-      this.enqueueMedia(img, 'comment-image', comment.id)
-    const avatar = normalizeMediaValue(comment.userInfo?.avatar)
-    if (avatar)
-      this.enqueueMedia(avatar, 'user-avatar', comment.id)
   }
 
   private enqueueMedia(rawUrl: string, kind: string, sourceId: string | number): MediaItem | undefined {
