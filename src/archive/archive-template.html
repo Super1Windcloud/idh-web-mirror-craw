@@ -1492,7 +1492,7 @@
       setBusy(false)
     }
     if (failed)
-      await askDialog({ title: '没有删除', text: failureText || '数据源没有删除，帖子仍保留。请先运行 npm run archive:serve，再用它打开的页面删除。', confirmLabel: '知道了' })
+      await askDialog({ title: '没有删除', text: failureText || '数据源没有删除，帖子仍保留。请先运行 npm run server，再用它打开的页面删除。', confirmLabel: '知道了' })
   }
 
   function columnCount() {

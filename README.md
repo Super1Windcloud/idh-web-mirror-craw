@@ -43,7 +43,7 @@ npm run login -- yq141.com
 
 `just schedule-crawl` 每次增量归档前先检查两站 token。缺失、被拒绝或 12 小时内到期时，走与 `just login` 相同的验证码登录并写回 `.env`，然后再抓取。计划任务进程的 PATH 若没有 grok，会补上当前用户的用户与系统 PATH。
 
-`crawl` 和 `crawl:posts` 会把各自的凭证用于对应站点的 API 请求。`crawl:firecrawl` 按匿名身份抓取站点，`FIRECRAWL_API_KEY` 用于调用 Firecrawl 服务。首次对照登录结果时可指定新目录，例如 `npm run crawl:posts -- --out data/authenticated`，以读取新的接口响应。
+`crawl` 和 `crawl --posts-only` 会把各自的凭证用于对应站点的 API 请求。`crawl --firecrawl` 按匿名身份抓取站点，`FIRECRAWL_API_KEY` 用于调用 Firecrawl 服务。首次对照登录结果时可指定新目录，例如 `npm run crawl -- --posts-only --refresh --out data/authenticated`，以读取新的接口响应。
 
 ## 数据范围
 
@@ -98,7 +98,7 @@ npm run crawl:incremental
 ### 帖子图文合并
 
 ```bash
-npm run crawl:posts
+npm run crawl -- --posts-only --refresh
 ```
 
 刷新目标站点的公开帖子列表，复用已有帖子详情和正文图片，补抓缺失的详情与图片。历史帖子从列表消失时重新核对公开详情，仍可读取的帖子也会纳入。汇总写入 `data/posts-merged.jsonl`，按发布时间倒序，每行包含 `site`、`id`、`createTime`、`title`、`content` 和 `images`。图片路径相对输出目录，资源获取失败时保留原始 URL，`path` 为 `null`。同一站点按帖子 ID 去重，跨站保留各自来源。
@@ -136,17 +136,18 @@ HTML 按正文去重，以最新一篇为展示记录，保留各来源帖子 ID
 ## 统计
 
 ```bash
-npm run stats -- --out data
+npm run stats
+just stats
 ```
 
-输出每站帖子/媒体数量、体积与话题分布，并写入 `data/stats.json`。
+两条命令任选其一。默认按 `data/.archive-layout` 选择归档目录，统计每站帖子、媒体数量、体积与话题分布，写入该目录的 `stats.json`。指定其他目录可用 `npm run stats -- --out data-firecrawl` 或 `just stats data-firecrawl`。
 
 ### Firecrawl 版本
 
 Firecrawl 密钥从 `.env` 的 `FIRECRAWL_API_KEY` 读取，兼容旧的 `API_KEY`。
 
 ```bash
-npm run crawl:firecrawl -- --max-list-pages 1 --max-posts 1 --no-media
+npm run crawl -- --firecrawl --max-list-pages 1 --max-posts 1 --no-media
 ```
 
 此命令使用 Firecrawl Scrape API 获取公开 GET 接口的原始 JSON，POST 查询和媒体下载仍直连站点。默认输出到 `data-firecrawl`，沿用上表参数、输出结构和本地断点续爬。每次未命中本地缓存的 GET 会发起 Firecrawl 请求，`--max-posts` 只限制帖子详情数量，列表发现仍由 `--max-list-pages` 控制。

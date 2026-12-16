@@ -1,28 +1,11 @@
 {
   "name": "web-mirror-craw",
+  "private": true,
   "type": "module",
   "version": "0.0.0",
   "description": "Crawl public frontend data of configured sites into a local mirror.",
-  "author": "Author Name <author.name@mail.com>",
   "license": "MIT",
-  "homepage": "https://github.com/author/library#readme",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/author/library.git"
-  },
-  "bugs": {
-    "url": "https://github.com/author/library/issues"
-  },
-  "exports": {
-    ".": "./dist/index.mjs",
-    "./package.json": "./package.json"
-  },
-  "files": [
-    "dist"
-  ],
   "scripts": {
-    "build": "tsdown",
-    "dev": "tsdown --watch",
     "test": "vitest",
     "login": "node src/auth/login.ts",
     "check-tokens": "node src/auth/check-tokens.ts",
@@ -32,20 +15,14 @@
     "schedule-deleted-content-key": "node src/schedule-deleted-content-key.ts",
     "crawl": "node src/cli.ts",
     "crawl:incremental": "node src/cli.ts --incremental --out data",
-    "crawl:posts": "node src/cli.ts --posts-only --refresh",
     "archive": "node src/cli.ts --archive --refresh",
     "cleanup-deleted": "node src/archive/cleanup-deleted.ts",
     "server": "node src/archive/archive-server-watch.ts",
-    "crawl:firecrawl": "node --env-file-if-exists=.env src/cli.ts --firecrawl",
     "stats": "node src/crawler/summarize.ts",
-    "typecheck": "tsc --noEmit",
-    "release": "bumpp",
-    "prepublishOnly": "pnpm run build"
+    "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
     "@types/node": "^26.6.5",
-    "bumpp": "^12.3.0",
-    "tsdown": "^0.23.1",
     "typescript": "^7.0.2",
     "vitest": "^5.0.5"
   }

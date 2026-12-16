@@ -5,14 +5,6 @@ set dotenv-load := true
 default:
     @just --list
 
-# 用 tsdown 把 src 打包到 dist
-build:
-    npm run build
-
-# 监听源码并重新打包
-dev:
-    npm run dev
-
 # TypeScript 类型检查，不写出文件
 typecheck:
     npm run typecheck
@@ -53,10 +45,6 @@ crawl *args:
 crawl-incremental *args:
     npm run crawl:incremental -- {{ args }}
 
-# 刷新公开列表，合并帖子正文和图片到 posts-merged.jsonl，跳过视频
-crawl-posts *args:
-    npm run crawl:posts -- {{ args }}
-
 # 刷新公开列表并生成 data/authenticated 的 posts-merged.jsonl 与 index.html
 archive *args:
     npm run archive -- {{ args }}
@@ -69,18 +57,6 @@ cleanup-deleted *args:
 server *args:
     npm run server -- {{ args }}
 
-# 用 Firecrawl 抓取公开 GET JSON；需要 FIRECRAWL_API_KEY，媒体仍直连下载
-crawl-firecrawl *args:
-    npm run crawl:firecrawl -- {{ args }}
-
-# 统计帖子、媒体和话题，写入 <目录>/stats.json
-stats out='data':
-    npm run stats -- --out {{ out }}
-
-# 按 Conventional Commits 提升版本号
-release *args:
-    npm run release -- {{ args }}
-
-# 发布前构建；npm publish 会自动执行这条
-prepublish:
-    npm run prepublishOnly
+# 默认统计当前归档，可指定其他目录
+stats out='':
+    npm run stats{{ if out == "" { "" } else { " -- --out " + quote(out) } }}

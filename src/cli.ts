@@ -133,7 +133,7 @@ function parseArgs(argv: string[]): CliArgs {
 }
 
 function showHelp(args: CliArgs): void {
-  const command = args.incremental ? 'crawl:incremental' : args.archive ? 'archive' : args.firecrawl ? 'crawl:firecrawl' : args.postsOnly ? 'crawl:posts' : 'crawl'
+  const command = args.incremental ? 'crawl:incremental' : args.archive ? 'archive' : 'crawl'
   console.log(`Usage: npm run ${command} -- [options]
 
 Options:
@@ -150,6 +150,7 @@ Options:
   --parallel-sites          crawl up to two sites at a time in incremental mode
   --adaptive-topic-pages    alternate full scans with topic prefixes when coverage is confirmed
   --posts-only              merge public posts and their images
+  --firecrawl               fetch public GET requests via Firecrawl (requires FIRECRAWL_API_KEY)
   --archive                 crawl public post images and build a deduplicated offline HTML page
   --no-media                skip media downloads
   --refresh-topic-baseline  scan all topic pages and record coverage for the next run
