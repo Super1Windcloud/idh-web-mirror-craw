@@ -337,7 +337,7 @@
         <p class="status" id="status" role="status"></p>
       </div>
       <div class="bulk">
-        <label class="choice" for="page-all"><input type="checkbox" id="page-all">全选筛选结果</label>
+        <label class="choice" for="page-all" title="快捷键 Ctrl+A"><input type="checkbox" id="page-all" aria-keyshortcuts="Control+A">全选筛选结果</label>
         <button type="button" id="favorite-transfer" hidden></button>
         <input type="file" id="favorite-file" accept=".jsonl,.json,application/json,application/x-ndjson" hidden>
         <button type="button" id="clear-selected" hidden disabled>取消选择</button>
@@ -1763,13 +1763,14 @@
     filter()
     rangeFields[0].min.focus({ preventScroll: true })
   })
-  pageAll.addEventListener('change', () => {
+  function selectFiltered(checked) {
     for (const post of shown) {
-      if (pageAll.checked) selected.add(postKey(post))
+      if (checked) selected.add(postKey(post))
       else selected.delete(postKey(post))
     }
     syncSelection()
-  })
+  }
+  pageAll.addEventListener('change', () => selectFiltered(pageAll.checked))
   clearSelected.addEventListener('click', () => {
     selected.clear()
     syncSelection()
@@ -1777,15 +1778,23 @@
   })
   deleteSelected.addEventListener('click', () => deletePosts(selectedInView()))
   document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Delete' || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.metaKey || event.shiftKey)
       return
-    if (document.body.dataset.busy === 'true' || !viewer.hidden || !dialog.hidden || deleteSelected.disabled)
+    const selectAll = event.ctrlKey && event.key.toLowerCase() === 'a'
+    const remove = !event.ctrlKey && event.key === 'Delete' && !deleteSelected.disabled
+    if (!selectAll && !remove)
       return
-    const field = event.target instanceof Element ? event.target.closest('input, textarea, select, [contenteditable="true"]') : null
+    if (document.body.dataset.busy === 'true' || !viewer.hidden || !dialog.hidden || event.target.isContentEditable)
+      return
+    const field = event.target instanceof Element ? event.target.closest('input, textarea, select') : null
     if (field && !(field instanceof HTMLInputElement && /^(checkbox|radio|button|submit|reset|file|range|color)$/.test(field.type)))
       return
     event.preventDefault()
-    deletePosts(selectedInView())
+    if (event.repeat) return
+    if (selectAll) {
+      if (!pageAll.disabled && !pageAll.checked) selectFiltered(true)
+    }
+    else deletePosts(selectedInView())
   })
   let scrollScheduled = false
   feed.addEventListener('scroll', () => {
