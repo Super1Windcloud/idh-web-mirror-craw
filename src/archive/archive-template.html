@@ -77,12 +77,12 @@
   input::placeholder { color: var(--muted); opacity: 1; }
   .archive-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; min-height: 30px; }
   .range-tools { display: flex; align-items: center; gap: 10px; }
-  .range-tools button, #range-clear { min-height: 30px; padding: 3px 8px; font-size: .88rem; color: var(--accent); }
+  .range-tools button { min-height: 30px; padding: 3px 8px; font-size: .88rem; color: var(--accent); }
   #range-toggle { display: flex; align-items: center; gap: 8px; border-color: transparent; background: none; }
   #range-toggle::after { content: ''; width: 7px; height: 7px; margin: 0 2px 3px 0; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
   #range-toggle[aria-expanded="true"]::after { transform: rotate(225deg); margin-block: 3px 0; }
   #range-toggle[aria-expanded="true"], #range-toggle[data-active="true"] { background: var(--accent-soft); }
-  .range-panel { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; align-items: center; gap: 8px 16px; padding: 4px 0; }
+  .range-panel { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; gap: 8px 16px; padding: 4px 0; }
   .range-field { display: grid; grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 6px; color: var(--muted); font-size: .88rem; }
   .range-field input, .range-field select { min-width: 0; min-height: 34px; padding: 4px 6px; }
   .range-field select { width: auto; }
@@ -284,7 +284,6 @@
   #more { height: 1px; }
   @media (max-width: 1000px) {
     .range-panel { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; }
-    #range-clear { justify-self: end; }
   }
   @media (max-width: 860px) {
     #post-window { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -333,7 +332,7 @@
     </div>
     <div class="archive-summary">
       <div class="range-tools">
-        <button type="button" id="range-toggle" aria-controls="range-panel" aria-expanded="false">范围筛选</button>
+        <button type="button" id="range-toggle" aria-controls="range-panel" aria-expanded="false" title="按 Esc 清空范围">范围筛选</button>
         <p class="status" id="status" role="status"></p>
       </div>
       <div class="bulk">
@@ -363,7 +362,6 @@
         <span>至</span>
         <input id="weight-max" type="number" inputmode="decimal" min="0" step="any" placeholder="最重" aria-label="最高体重">
       </div>
-      <button type="button" id="range-clear">清空范围</button>
       <p id="range-error" role="alert" hidden></p>
     </div>
   </div>
@@ -407,7 +405,6 @@
   const filterValue = document.querySelector('#filter-value')
   const rangeToggle = document.querySelector('#range-toggle')
   const rangePanel = document.querySelector('#range-panel')
-  const rangeClear = document.querySelector('#range-clear')
   const rangeError = document.querySelector('#range-error')
   const weightUnit = document.querySelector('#weight-unit')
   const rangeFields = ['height', 'age', 'weight'].map(kind => ({
@@ -920,8 +917,7 @@
     }
     rangeError.textContent = error
     rangeError.hidden = !error
-    rangeClear.disabled = !error && !ranges.length
-    rangeToggle.dataset.active = String(!rangeClear.disabled)
+    rangeToggle.dataset.active = String(Boolean(error || ranges.length))
     rangeToggle.textContent = error ? '范围有误' : ranges.length ? '范围筛选（' + ranges.length + '）' : '范围筛选'
     return ranges
   }
@@ -1758,11 +1754,6 @@
     }
     filter()
   })
-  rangeClear.addEventListener('click', () => {
-    clearRanges()
-    filter()
-    rangeFields[0].min.focus({ preventScroll: true })
-  })
   function selectFiltered(checked) {
     for (const post of shown) {
       if (checked) selected.add(postKey(post))
@@ -1780,11 +1771,19 @@
   document.addEventListener('keydown', (event) => {
     if (event.defaultPrevented || event.isComposing || event.altKey || event.metaKey || event.shiftKey)
       return
+    if (document.body.dataset.busy === 'true' || !viewer.hidden || !dialog.hidden || event.target.isContentEditable)
+      return
+    if (event.key === 'Escape' && !event.ctrlKey && rangeToggle.dataset.active === 'true') {
+      event.preventDefault()
+      if (!event.repeat) {
+        clearRanges()
+        filter()
+      }
+      return
+    }
     const selectAll = event.ctrlKey && event.key.toLowerCase() === 'a'
     const remove = !event.ctrlKey && event.key === 'Delete' && !deleteSelected.disabled
     if (!selectAll && !remove)
-      return
-    if (document.body.dataset.busy === 'true' || !viewer.hidden || !dialog.hidden || event.target.isContentEditable)
       return
     const field = event.target instanceof Element ? event.target.closest('input, textarea, select') : null
     if (field && !(field instanceof HTMLInputElement && /^(checkbox|radio|button|submit|reset|file|range|color)$/.test(field.type)))
