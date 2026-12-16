@@ -45,7 +45,7 @@ schedule-crawl *args:
 schedule-deleted-content-key *args:
     npm run schedule-deleted-content-key -- {{ args }}
 
-# 全量抓取列表、详情和媒体到 CRAWL_OUT_DIR（默认 data），重复执行续爬
+# 全量抓取列表、详情和正文图片到 CRAWL_OUT_DIR（默认 data），重复执行续爬
 crawl *args:
     npm run crawl -- {{ args }}
 
@@ -73,7 +73,7 @@ server *args:
 crawl-firecrawl *args:
     npm run crawl:firecrawl -- {{ args }}
 
-# 统计帖子、用户、媒体和话题，写入 <目录>/stats.json
+# 统计帖子、媒体和话题，写入 <目录>/stats.json
 stats out='data':
     npm run stats -- --out {{ out }}
 

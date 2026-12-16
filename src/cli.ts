@@ -84,6 +84,10 @@ function parseArgs(argv: string[]): CliArgs {
       case '--parallel-sites':
         args.options.parallelSites = true
         break
+      case '--refresh-topic-baseline':
+        args.options.refreshTopicBaseline = true
+        args.options.adaptiveTopicPages = true
+        break
       case '--adaptive-topic-pages':
         args.options.adaptiveTopicPages = true
         break
@@ -115,7 +119,7 @@ function parseArgs(argv: string[]): CliArgs {
         args.options.downloadMedia = false
         break
       case '--no-video':
-        args.options.includeVideo = false
+        // Kept for older scripts. Only post images are downloaded.
         break
       case '-h':
       case '--help':
@@ -148,7 +152,7 @@ Options:
   --posts-only              merge public posts and their images
   --archive                 crawl public post images and build a deduplicated offline HTML page
   --no-media                skip media downloads
-  --no-video                skip video downloads
+  --refresh-topic-baseline  scan all topic pages and record coverage for the next run
   -h, --help                show this help
 `)
 }
@@ -204,9 +208,9 @@ async function main(): Promise<void> {
   console.log('\n=== summary ===')
   for (const report of reports) {
     console.log(
-      `${report.site}: fetched=${report.fetchedThisRun} changedVersions=${report.newVersions} localPosts=${report.posts} listed=${report.postIds} users=${report.users} postsFailed=${report.postsFailed} failures=${report.failures.length} `
+      `${report.site}: fetched=${report.fetchedThisRun} changedVersions=${report.newVersions} localPosts=${report.posts} listed=${report.postIds} postsFailed=${report.postsFailed} failures=${report.failures.length} `
       + `media=${report.media.downloaded} skipped=${report.media.skipped} failed=${report.media.failed} `
-      + `bytes=${(report.media.bytes / 1024 / 1024).toFixed(1)}MB`,
+      + `downloaded=${(report.media.downloadedBytes / 1024 / 1024).toFixed(1)}MiB cached=${(report.media.skippedBytes / 1024 / 1024).toFixed(1)}MiB`,
     )
   }
   if (args.incremental && reports.some(report => report.postsFailed || report.failures.some(failure => failure.kind !== 'media'))) {

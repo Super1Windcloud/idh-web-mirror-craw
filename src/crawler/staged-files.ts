@@ -35,25 +35,42 @@ export async function textOrEmpty(file: string): Promise<string> {
 }
 
 // Existing immutable files win. JSONL deltas can be replayed after a partial installation.
-export async function installSiteFiles(from: string, to: string, mode: 'incremental' | 'archive', directory: 'site' | 'api' | 'details' | 'other' = 'site'): Promise<void> {
+export async function installSiteFiles(from: string, to: string, mode: 'incremental' | 'archive', directory: 'site' | 'api' | 'details' | 'other' = 'site', excluded = new Set<string>()): Promise<void> {
+  // An interrupted older run can still contain downloads that are no longer collected.
+  if (directory === 'site') {
+    const manifest = await textOrEmpty(path.join(from, 'media-manifest.jsonl'))
+    const images = new Set<string>()
+    for (const line of manifest.split(/\r?\n/)) {
+      if (!line.trim()) continue
+      const row = JSON.parse(line)
+      if (typeof row.path !== 'string') continue
+      const relative = path.normalize(row.path)
+      if (!relative.startsWith('media' + path.sep)) continue
+      const file = path.join(from, relative)
+      if (row.kind === 'image') images.add(file)
+      else if (row.kind) excluded.add(file)
+    }
+    for (const image of images) excluded.delete(image)
+  }
   await fs.mkdir(to, { recursive: true })
   for (const entry of await fs.readdir(from, { withFileTypes: true })) {
-    // Do not restore legacy comment files when replaying a pre-upgrade run.
-    if (directory === 'site' && ['comments.jsonl', 'pending-comments.json'].includes(entry.name)) continue
-    if (directory === 'api' && entry.name === 'comments') continue
+    if (directory === 'site' && ['comments.jsonl', 'pending-comments.json', 'users.jsonl'].includes(entry.name)) continue
+    if (directory === 'api' && (entry.name === 'comments' || /^video_list_o\d+_p\d+\.json$/.test(entry.name))) continue
     const staged = path.join(from, entry.name)
+    if (excluded.has(staged)) continue
     const target = path.join(to, entry.name)
     if (entry.isDirectory()) {
       const child = directory === 'site' && entry.name === 'api' ? 'api'
         : directory === 'api' && entry.name === 'posts' ? 'details' : 'other'
-      await installSiteFiles(staged, target, mode, child)
+      await installSiteFiles(staged, target, mode, child, excluded)
       continue
     }
     if (!entry.isFile()) throw new Error('Unexpected staged entry: ' + entry.name)
-    if (directory === 'site' && ['posts.jsonl', 'users.jsonl', 'failures.jsonl', 'media-manifest.jsonl'].includes(entry.name)) {
+    if (directory === 'site' && ['posts.jsonl', 'failures.jsonl', 'media-manifest.jsonl'].includes(entry.name)) {
       const previous = await textOrEmpty(target)
       const seen = mode === 'incremental' ? new Set(previous.split(/\r?\n/)) : undefined
-      const additions = (await fs.readFile(staged, 'utf8')).split(/\r?\n/).filter(line => line && !seen?.has(line))
+      const additions = (await fs.readFile(staged, 'utf8')).split(/\r?\n/).filter(line =>
+        line.trim() && !seen?.has(line) && (entry.name !== 'media-manifest.jsonl' || JSON.parse(line).kind === 'image'))
       if (additions.length)
         await writeAtomic(target, previous + (previous && !previous.endsWith('\n') ? '\n' : '') + additions.join('\n') + '\n')
       continue

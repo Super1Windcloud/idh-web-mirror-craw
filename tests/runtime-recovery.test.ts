@@ -8,6 +8,7 @@ import { pinArchiveRoot } from '../src/incremental/incremental.ts'
 import { crawlAndPublish } from '../src/incremental/incremental-run.ts'
 import { ARCHIVE_LOCK_FILE, withArchiveLock } from '../src/archive/archive-lock.ts'
 import { crawlSites, DEFAULT_OPTIONS } from '../src/crawler/crawler.ts'
+import { installSiteFiles } from '../src/crawler/staged-files.ts'
 import { NativeCrawler } from '../src/crawler/native-crawler.ts'
 import { contentKey } from '../src/posts/post-list-change.ts'
 
@@ -70,50 +71,63 @@ test('media errors leave a published archive with partial crawl status', async (
   expect(report).toMatchObject({ status: 'partial', publication: 'published', sites: [{ media: { failed: 1 } }] })
 })
 
-test('a failed second comment page resumes after the post leaves the list', async () => {
-  const options = await fixture()
-  const root = path.join(await pinArchiveRoot(options.outDir), host)
-  let round = 1
-  const fetch = mockSite(page => Response.json({ code: 0, result: { data: round === 1 && page === 1 ? [post] : [] } }))
-  const original = fetch.getMockImplementation()!
-  const pages: number[] = []
-  fetch.mockImplementation(async input => {
-    const url = new URL(input)
-    if (!url.pathname.endsWith('/comment/list')) return original(input)
-    const page = Number(url.searchParams.get('page'))
-    pages.push(page)
-    if (round === 1 && page === 2) return Response.json({ code: 400 })
-    return Response.json({ code: 0, result: { data: page <= 2 ? [{ id: page, postId: post.id }] : [] } })
-  })
-  await crawlAndPublish([host], options)
-  round++
-  await crawlAndPublish([host], options)
-  await crawlAndPublish([host], options)
-  expect(pages).toEqual([1, 2, 2, 3])
-  expect((await fs.readFile(path.join(root, 'comments.jsonl'), 'utf8')).trim().split('\n')).toHaveLength(2)
-  expect(JSON.parse(await fs.readFile(path.join(root, 'posts.jsonl'), 'utf8'))).toEqual(post)
+test.each([true, false])('post capture ignores legacy comment data (incremental=%s)', async incremental => {
+  const options = { ...await fixture(), incremental }
+  const root = incremental ? await pinArchiveRoot(options.outDir) : options.outDir
+  const site = path.join(root, host)
+  await fs.mkdir(site, { recursive: true })
+  await fs.writeFile(path.join(site, 'pending-comments.json'), 'invalid legacy queue')
+  await fs.writeFile(path.join(site, 'comments.jsonl'), JSON.stringify({ id: 123, postId: 7, img: '/reply.jpg' }))
+  const fetch = mockSite()
+  if (incremental) await crawlAndPublish([host], options)
+  else await crawlSites([host], options)
+  expect(fetch.mock.calls.some(([url]) => /comment\/list|reply\.jpg/.test(String(url)))).toBe(false)
+  expect(JSON.parse(await fs.readFile(path.join(site, 'posts.jsonl'), 'utf8'))).toEqual(post)
+  await expect(fs.access(path.join(site, 'api', 'comments'))).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
-test.each(['deleted', 'reused'])('pending comments stop when the original post is %s', async mode => {
-  const options = await fixture()
-  const root = await pinArchiveRoot(options.outDir)
+test.each([true, false])('only body images are downloaded and original version fields survive (incremental=%s)', async incremental => {
+  const options = { ...await fixture(), incremental }
+  const root = incremental ? await pinArchiveRoot(options.outDir) : options.outDir
+  const site = path.join(root, host)
+  const row = { ...post, media: [...post.media, '/extra.mp4?file=1'], video: ['/movie.mp4'], avatar: ['/avatar.jpg'], userInfo: { uid: 1, avatar: '/author.jpg' },
+    topicInfo: { topicName: 'topic', coverImage: '/cover.jpg', bgImage: '/bg.jpg' } }
   const fetch = mockSite()
-  const original = fetch.getMockImplementation()!
-  fetch.mockImplementation(async input => {
-    if (new URL(input).pathname.endsWith('/comment/list')) throw new Error('timeout')
-    return original(input)
-  })
-  await crawlAndPublish([host], options)
-  const pending = path.join(root, host, 'pending-comments.json')
-  expect(JSON.parse(await fs.readFile(pending, 'utf8'))).toEqual([[post.id, contentKey(post)]])
-  if (mode === 'deleted')
-    await deleteArchivePosts(root, [{ site: host, id: post.id, contentKey: contentKey(post) }])
-  const retry = mockSite(() => Response.json({ code: 0, result: { data: [] } }))
-  retry.mockImplementation(async input => new URL(input).pathname.endsWith('/post/detail')
-    ? Response.json({ code: 0, result: { ...post, title: 'replacement' } }) : original(input))
-  await crawlAndPublish([host], options)
-  expect(retry.mock.calls.some(([url]) => String(url).includes('/comment/list'))).toBe(false)
-  expect(JSON.parse(await fs.readFile(pending, 'utf8'))).toEqual([])
+  const fallback = fetch.getMockImplementation()!
+  fetch.mockImplementation(async input => new URL(input).pathname.endsWith('/post/detail')
+    ? Response.json({ code: 0, result: row }) : fallback(input))
+  if (incremental) {
+    await crawlAndPublish([host], options)
+    const merged = JSON.parse(await fs.readFile(path.join(root, 'posts-merged.jsonl'), 'utf8'))
+    expect(merged).toMatchObject({ video: true, sources: [{ contentKey: contentKey(row) }] })
+    expect(merged.images).toHaveLength(1)
+  }
+  else await crawlSites([host], options)
+  const urls = fetch.mock.calls.map(([url]) => new URL(url).pathname)
+  expect(urls.filter(url => /\.(jpg|mp4)$|videoList|topic\/detail/.test(url))).toEqual(['/picture.jpg'])
+  expect(JSON.parse(await fs.readFile(path.join(site, 'posts.jsonl'), 'utf8'))).toEqual(row)
+  await expect(fs.access(path.join(site, 'users.jsonl'))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+test('replaying a legacy stage installs posts without restoring comments, profiles or unrelated media', async () => {
+  const { outDir } = await fixture()
+  const stage = path.join(outDir, 'stage')
+  const target = path.join(outDir, host)
+  await fs.mkdir(path.join(stage, 'api', 'comments'), { recursive: true })
+  await fs.writeFile(path.join(stage, 'api', 'comments', 'post_7_p1.json'), '{}')
+  await fs.writeFile(path.join(stage, 'comments.jsonl'), '{}')
+  await fs.writeFile(path.join(stage, 'pending-comments.json'), '[]')
+  await fs.writeFile(path.join(stage, 'posts.jsonl'), JSON.stringify(post))
+  await fs.writeFile(path.join(stage, 'users.jsonl'), '{}')
+  await fs.mkdir(path.join(stage, 'media'))
+  const items = ['image', 'avatar', 'video', 'topic-bg'].map(kind => ({ kind, path: path.join('media', kind) }))
+  for (const item of items) await fs.writeFile(path.join(stage, item.path), 'file')
+  await fs.writeFile(path.join(stage, 'media-manifest.jsonl'), items.map(item => JSON.stringify(item)).join('\n'))
+  await installSiteFiles(stage, target, 'incremental')
+  expect(await fs.readdir(path.join(target, 'api'))).toEqual([])
+  expect((await fs.readdir(target)).sort()).toEqual(['api', 'media', 'media-manifest.jsonl', 'posts.jsonl'])
+  expect(await fs.readdir(path.join(target, 'media'))).toEqual(['image'])
+  expect(JSON.parse(await fs.readFile(path.join(target, 'media-manifest.jsonl'), 'utf8'))).toEqual(items[0])
 })
 
 test.each(['topic', 'hot'])('%s-only IDs are checked against exact deleted and saved versions', async source => {
@@ -273,13 +287,14 @@ test('site timing separates request attempts, retry waits and media skips', asyn
   expect(measured.requests.mainList!.retryBackoffMs).toBeGreaterThan(0)
   expect(measured.requests.mainList!.rateLimitWaitMs).toBeGreaterThan(0)
   expect(measured.requests.postDetail).toMatchObject({ attempts: 1 })
-  expect(measured.requests.comments).toMatchObject({ attempts: 1 })
+  expect(measured.requests).not.toHaveProperty('comments')
   expect(measured.requests.media).toMatchObject({ attempts: 1 })
   expect(measured.phaseWallMs.discovery).toBeGreaterThan(0)
-  expect(report!.media.bytes).toBe(5)
+  expect(report!.media).toMatchObject({ downloadedBytes: 5, skippedBytes: 0, totalBytes: 5 })
 
   const [next] = await crawlSites([host], options)
   expect(next!.media.skipped).toBe(1)
+  expect(next!.media).toMatchObject({ downloadedBytes: 0, skippedBytes: 5, totalBytes: 5 })
   expect(next!.performance!.requests.media).toBeUndefined()
 })
 
@@ -331,7 +346,7 @@ test('scheduled topic scans shorten one run and then recover newly visible deep 
   expect(merged).toContain(deep.content)
 })
 
-test.each(['metadata', 'expired', 'error'])('topic pagination performs a full scan after %s changes', async reason => {
+test.each(['metadata', 'expired', 'error', 'media', 'discovery', 'morning'])('topic pagination checks %s before reusing a baseline', async reason => {
   const options = { ...await fixture(), adaptiveTopicPages: true, maxListPages: 8 }
   let first = true
   const fallback = mockSite().getMockImplementation()!
@@ -352,13 +367,22 @@ test.each(['metadata', 'expired', 'error'])('topic pagination performs a full sc
   })
   await crawlAndPublish([host], options)
   first = false
-  if (reason === 'expired') {
+  if (reason === 'expired' || reason === 'media' || reason === 'discovery') {
     const file = path.join(options.outDir, 'summary.json')
     const summary = JSON.parse(await fs.readFile(file, 'utf8'))
-    summary.sites[0].topicPagination[0].baseline.fullAt = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString()
+    if (reason === 'expired')
+      summary.sites[0].topicPagination[0].baseline.fullAt = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString()
+    else {
+      summary.status = 'partial'
+      summary.sites[0].failures = [{ kind: reason === 'media' ? 'media' : 'list' }]
+    }
     await fs.writeFile(file, JSON.stringify(summary))
   }
-  const [report] = await crawlAndPublish([host], options)
+  const [report] = await crawlAndPublish([host], { ...options, refreshTopicBaseline: reason === 'morning' })
+  if (reason === 'media') {
+    expect(report!.topicPagination?.[0]).toMatchObject({ mode: 'prefix', pages: 3 })
+    return
+  }
   expect(report!.topicPagination?.[0]).toMatchObject({ mode: reason === 'error' ? 'incomplete' : 'full', pages: 6 })
   if (reason === 'error') {
     expect(report!.topicPagination?.[0]?.baseline).toBeUndefined()

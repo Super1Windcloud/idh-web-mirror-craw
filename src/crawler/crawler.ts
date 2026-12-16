@@ -5,7 +5,7 @@ import { readDeletedPosts, type DeletedPost } from '../posts/deleted-posts.ts'
 import { findLocalPostIds, incrementalSiteDir, writeIfAbsent } from '../incremental/incremental.ts'
 import type { LastPostNewItem, LastPostNewResponse } from '../posts/last-post-new.ts'
 import { changedListFields, contentKey, DETAIL_NAME, isPostListFile, listedVersionDeleted, savedPostResult, scrubPostList } from '../posts/post-list-change.ts'
-import type { PostDetail, PostDetailResponse, PostDetailUser } from '../posts/post-detail.ts'
+import type { PostDetail, PostDetailResponse } from '../posts/post-detail.ts'
 import { FirecrawlAccountError, FirecrawlCrawler } from './firecrawl-crawler.ts'
 import { NativeCrawler, type RequestOptions, SiteAuthError } from './native-crawler.ts'
 import { validDetail } from './staged-files.ts'
@@ -16,9 +16,9 @@ export interface CrawlOptions extends RequestOptions {
   stageDir?: string
   parallelSites?: boolean
   adaptiveTopicPages?: boolean
+  refreshTopicBaseline?: boolean
   refresh: boolean
   downloadMedia: boolean
-  includeVideo: boolean
   maxPosts: number
   maxListPages: number
   incremental: boolean
@@ -55,7 +55,6 @@ export interface SiteReport {
   postsFailed: number
   fetchedThisRun: number
   newVersions: number
-  users: number
   topicPagination?: TopicScanReport[]
   performance?: {
     phaseWallMs: Record<CrawlPhase, number>
@@ -66,7 +65,9 @@ export interface SiteReport {
     downloaded: number
     skipped: number
     failed: number
-    bytes: number
+    downloadedBytes: number
+    skippedBytes: number
+    totalBytes: number
   }
   failures: Array<{ kind: string; id: string | number; message: string }>
 }
@@ -78,10 +79,13 @@ export const DEFAULT_OPTIONS: Omit<CrawlOptions, 'outDir' | 'log'> = {
   retries: 4,
   refresh: false,
   downloadMedia: true,
-  includeVideo: true,
   maxPosts: 0,
   maxListPages: 4000,
   incremental: false,
+}
+
+export function isVideoPath(url: URL): boolean {
+  return /\.(?:mp4|mov|webm|m4v)$/i.test(url.pathname)
 }
 
 export function mediaRelativePath(url: URL, host: string): string {
@@ -149,15 +153,12 @@ function topicPaginationKey(page: Paged<unknown>): string | undefined {
 interface TopicRecord {
   id: number
   topicName?: string
-  coverImage?: string
-  bgImage?: string
   [key: string]: unknown
 }
 
 interface MediaItem {
   url: string
   filePath: string
-  kind: string
   sourceId: string | number
 }
 
@@ -250,7 +251,6 @@ export class SiteCrawler {
   private readonly http: NativeCrawler
   private readonly log: (msg: string) => void
   private readonly postsFile: JsonlFile
-  private readonly usersFile: JsonlFile
   private readonly mediaFile: JsonlFile
   private readonly failuresFile: JsonlFile
 
@@ -263,7 +263,6 @@ export class SiteCrawler {
   private detailVersions = new Map<number, Record<string, unknown>[]>()
   private readonly invalidOriginals = new Set<number>()
   private readonly recoveredPosts = new Map<number, Record<string, unknown>[]>()
-  private readonly users = new Map<number, Record<string, unknown>>()
   private readonly mediaTasks: MediaItem[] = []
   private readonly mediaSeen = new Map<string, MediaItem>()
   private readonly failures: SiteReport['failures'] = []
@@ -279,7 +278,8 @@ export class SiteCrawler {
     mediaDownloaded: 0,
     mediaSkipped: 0,
     mediaFailed: 0,
-    mediaBytes: 0,
+    downloadedBytes: 0,
+    skippedBytes: 0,
   }
 
   constructor(host: string, opts: CrawlOptions) {
@@ -295,7 +295,6 @@ export class SiteCrawler {
       : new NativeCrawler(origin, opts, opts.siteAuthTokens?.get(host.toLowerCase()))
     const output = this.outputPath(this.baseDir)
     this.postsFile = new JsonlFile(path.join(output, 'posts.jsonl'))
-    this.usersFile = new JsonlFile(path.join(output, 'users.jsonl'))
     this.mediaFile = new JsonlFile(path.join(output, 'media-manifest.jsonl'))
     this.failuresFile = new JsonlFile(path.join(output, 'failures.jsonl'))
   }
@@ -325,10 +324,8 @@ export class SiteCrawler {
     const localRead = endPhase()
 
     await this.fetchStaticInfo()
-    const topicDirectoryComplete = await this.fetchTopics(!this.opts.incremental)
+    const topicDirectoryComplete = await this.fetchTopics()
     const topicPagination = await this.enumeratePostIds(topicDirectoryComplete)
-    if (!this.opts.incremental)
-      await this.crawlVideoList()
     const discovery = endPhase()
 
     const ids: number[] = []
@@ -383,10 +380,8 @@ export class SiteCrawler {
     const media = endPhase()
 
     await this.postsFile.flush()
-    await this.usersFile.flush()
     await this.mediaFile.flush()
     await this.failuresFile.flush()
-    await this.writeUsers()
     const localWrite = endPhase()
 
     const report: SiteReport = {
@@ -399,7 +394,6 @@ export class SiteCrawler {
       postsFailed: this.stats.postsFailed,
       fetchedThisRun: this.stats.posts,
       newVersions: this.stats.newVersions,
-      users: this.users.size,
       topicPagination,
       performance: {
         phaseWallMs: { localRead, discovery, postSelection, details, media, localWrite },
@@ -410,7 +404,9 @@ export class SiteCrawler {
         downloaded: this.stats.mediaDownloaded,
         skipped: this.stats.mediaSkipped,
         failed: this.stats.mediaFailed,
-        bytes: this.stats.mediaBytes,
+        downloadedBytes: this.stats.downloadedBytes,
+        skippedBytes: this.stats.skippedBytes,
+        totalBytes: this.stats.downloadedBytes + this.stats.skippedBytes,
       },
       failures: this.failures,
     }
@@ -420,7 +416,7 @@ export class SiteCrawler {
       await writeIfAbsent(reportPath, reportBody)
     else
       await fs.writeFile(reportPath, reportBody)
-    this.log(`[${this.host}] done: posts=${report.posts} users=${report.users} media=${report.media.downloaded}/${report.media.discovered}`)
+    this.log(`[${this.host}] done: posts=${report.posts} media=${report.media.downloaded}/${report.media.discovered}`)
     return report
   }
 
@@ -441,7 +437,7 @@ export class SiteCrawler {
     await fs.mkdir(this.outputPath(this.apiDir), { recursive: true })
     await this.loadDeletedIds()
     await this.fetchStaticInfo(true)
-    await this.fetchTopics(false)
+    await this.fetchTopics()
     await this.enumeratePostIds()
     if (this.failures.length)
       throw new Error(`[${this.host}] post discovery incomplete: ${this.failures[0].message}`)
@@ -517,7 +513,7 @@ export class SiteCrawler {
     })
 
     if (this.opts.downloadMedia)
-      await this.downloadMedia(true)
+      await this.downloadMedia()
 
     const local = new Set<string>()
     await this.mapLimit(this.mediaTasks, this.opts.concurrency, async ({ filePath }) => {
@@ -548,7 +544,7 @@ export class SiteCrawler {
     const images = new Map<string, PostImageRecord['images'][number]>()
     for (const value of Array.isArray(row.media) ? row.media : []) {
       const normalized = normalizeMediaValue(value)
-      const task = normalized ? this.enqueueMedia(normalized, 'image', row.id) : undefined
+      const task = normalized ? this.enqueueImage(normalized, row.id) : undefined
       if (task)
         images.set(task.url, { url: task.url, path: path.relative(this.opts.outDir, task.filePath) })
     }
@@ -616,14 +612,8 @@ export class SiteCrawler {
       this.postIdsDone.add(post.id)
       this.enqueuePostMedia(post)
     }
-    const users = await readJsonl<Record<string, unknown>>(path.join(this.baseDir, 'users.jsonl'))
-    for (const user of users) {
-      const uid = Number(user.uid)
-      if (Number.isFinite(uid))
-        this.users.set(uid, user)
-    }
     if (posts.length)
-      this.log(`[${this.host}] resume: ${posts.length} posts, ${users.length} users on disk`)
+      this.log(`[${this.host}] resume: ${posts.length} posts on disk`)
   }
 
   private async readCache<T>(filePath: string): Promise<T | undefined> {
@@ -710,7 +700,7 @@ export class SiteCrawler {
     }
   }
 
-  private async fetchTopics(includeDetails = true): Promise<boolean> {
+  private async fetchTopics(): Promise<boolean> {
     const hot = this.topicHotCache ?? await this.safeJson<ApiResponse<TopicRecord[]>>(path.join(this.apiDir, 'topic_hot.json'))
     const classList = this.topicClassCache ?? await this.safeJson<ApiResponse<Array<{ cateId: number; cateName: string }>>>(path.join(this.apiDir, 'topic_classList.json'))
     const byId = new Map<number, TopicRecord>()
@@ -752,27 +742,22 @@ export class SiteCrawler {
         complete = false
     }
     this.topics = [...byId.values()]
-    for (const topic of includeDetails ? this.topics : []) {
-      try {
-        const res = await this.cachedJson<ApiResponse<TopicRecord>>(path.join(this.apiDir, `topic_${topic.id}.json`), () =>
-          this.http.getJson('topic/detail', { id: topic.id }))
-        if (res.result)
-          this.enqueueTopicMedia(res.result, topic.id)
-      }
-      catch (error) {
-        this.recordFailure('topic', topic.id, error)
-      }
-    }
     this.log(`[${this.host}] topics: ${this.topics.length}`)
     return complete
   }
 
   private async previousTopicBaselines(): Promise<Map<number, TopicScanBaseline>> {
-    const summary = await this.safeJson<{ status?: string; sites?: SiteReport[] }>(path.join(this.opts.outDir, 'summary.json'))
+    const summary = await this.safeJson<{ status?: string; publication?: string; sites?: SiteReport[] }>(path.join(this.opts.outDir, 'summary.json'))
     const baselines = new Map<number, TopicScanBaseline>()
-    if ((summary?.status !== 'published' && summary?.status !== 'unchanged') || !Array.isArray(summary.sites))
+    if (!Array.isArray(summary?.sites)) return baselines
+    const site = summary.sites.find(site => site?.site === this.host)
+    if (!site) return baselines
+    const mediaOnly = summary.status === 'partial'
+      && (summary.publication === 'published' || summary.publication === 'unchanged')
+      && Array.isArray(site.failures) && site.failures.every(failure => failure.kind === 'media')
+    if (summary.status !== 'published' && summary.status !== 'unchanged' && !mediaOnly)
       return baselines
-    const reports = summary.sites.find(site => site?.site === this.host)?.topicPagination
+    const reports = site.topicPagination
     if (!Array.isArray(reports)) return baselines
     const now = Date.now()
     for (const report of reports) {
@@ -884,7 +869,7 @@ export class SiteCrawler {
 
     const trackTopics = this.adaptiveTopicPages
     const canReuseBaseline = trackTopics && topicDirectoryComplete && emptyStreak >= 2 && this.failures.length === 0
-    const baselines = canReuseBaseline ? await this.previousTopicBaselines() : undefined
+    const baselines = canReuseBaseline && !this.opts.refreshTopicBaseline ? await this.previousTopicBaselines() : undefined
     const topicPagination: TopicScanReport[] = []
     for (const topic of this.topics) {
       const scan = await this.scanTopicPosts(topic.id, trackTopics, baselines?.get(topic.id))
@@ -906,35 +891,6 @@ export class SiteCrawler {
       this.recordFailure('hot-post', 1, error)
     }
     return trackTopics ? topicPagination : undefined
-  }
-
-  private async crawlVideoList(): Promise<void> {
-    for (const order of [0, 1]) {
-      let errors = 0
-      for (let page = 1; page <= this.opts.maxListPages; page++) {
-        const file = path.join(this.apiDir, `video_list_o${order}_p${page}.json`)
-        let res: ApiResponse<Paged<Record<string, unknown>>>
-        try {
-          res = await this.cachedJson(file, () => this.http.postJson('post/videoList', { page, order }))
-        }
-        catch (error) {
-          errors = this.notePageFailure('video-list', `${order}:${page}`, error, errors)
-          if (errors >= SiteCrawler.pageErrorLimit)
-            break
-          continue
-        }
-        errors = 0
-        const data = res.result?.data ?? []
-        if (data.length === 0)
-          break
-        for (const item of data) {
-          const src = item.src ?? item.video ?? item.url
-          const id = item.id ?? item.postId ?? item.pid ?? page
-          if (typeof src === 'string' && src)
-            this.enqueueMedia(src, 'video', typeof id === 'string' || typeof id === 'number' ? id : page)
-        }
-      }
-    }
   }
 
   private async loadLocalPostIds(): Promise<void> {
@@ -1001,7 +957,7 @@ export class SiteCrawler {
           for (const value of saved.media) {
             const url = normalizeMediaValue(value)
             if (url)
-              this.enqueueMedia(url, 'image', id)
+              this.enqueueImage(url, id)
           }
         }
       }
@@ -1099,8 +1055,6 @@ export class SiteCrawler {
       return
     }
     const post = res.result!
-    if (post.userInfo)
-      this.collectUser(post.userInfo)
     this.enqueuePostMedia(post)
     if (!asNewVersion && !this.postIdsDone.has(id))
       await this.postsFile.append(post)
@@ -1110,81 +1064,14 @@ export class SiteCrawler {
       this.log(`[${this.host}] posts: ${this.stats.posts}/${this.postIds.size}, media: ${this.stats.mediaDiscovered}`)
   }
 
-  private collectUser(info: PostDetailUser): void {
-    const uid = Number(info.uid)
-    if (!Number.isFinite(uid) || uid <= 0)
-      return
-    const prev = this.users.get(uid) ?? { uid }
-    const next: Record<string, unknown> = { ...prev }
-    for (const [key, value] of Object.entries(info)) {
-      if (value !== null && value !== undefined && value !== '' && value !== ' ')
-        next[key] = value
-    }
-    const counts = (next.counts as Record<string, number> | undefined) ?? { post: 0 }
-    counts.post = (counts.post ?? 0) + 1
-    next.counts = counts
-    this.users.set(uid, next)
-  }
-
-  private async writeUsers(): Promise<void> {
-    const existing = await readJsonl<Record<string, unknown>>(path.join(this.baseDir, 'users.jsonl'))
-    const merged = new Map<number, Record<string, unknown>>()
-    for (const user of existing) {
-      const uid = Number(user.uid)
-      if (Number.isFinite(uid))
-        merged.set(uid, user)
-    }
-    for (const [uid, user] of this.users) {
-      const prev = merged.get(uid)
-      merged.set(uid, prev ? { ...prev, ...user } : user)
-    }
-    const file = this.outputPath(path.join(this.baseDir, 'users.jsonl'))
-    if (this.opts.incremental) {
-      const seen = new Set<number>()
-      for (const user of existing) {
-        const uid = Number(user.uid)
-        if (Number.isFinite(uid))
-          seen.add(uid)
-      }
-      for (const [uid, user] of this.users) {
-        if (seen.has(uid))
-          continue
-        seen.add(uid)
-        await fs.mkdir(path.dirname(file), { recursive: true })
-        await fs.appendFile(file, `${JSON.stringify(user)}\n`)
-      }
-      return
-    }
-    const lines = [...merged.values()].map(user => JSON.stringify(user)).join('\n')
-    await fs.writeFile(file, lines ? `${lines}\n` : '')
-  }
-
-  private enqueueTopicMedia(topic: { coverImage?: unknown; bgImage?: unknown }, topicId: number): void {
-    for (const [kind, value] of [['topic-cover', topic.coverImage], ['topic-bg', topic.bgImage]] as const) {
-      const normalized = normalizeMediaValue(value)
-      if (normalized)
-        this.enqueueMedia(normalized, kind, topicId)
-    }
-  }
-
   private enqueuePostMedia(post: PostDetail): void {
-    for (const [kind, list] of [['image', post.media], ['video', post.video], ['avatar', post.avatar]] as const) {
-      for (const value of list ?? []) {
-        const normalized = normalizeMediaValue(value)
-        if (normalized)
-          this.enqueueMedia(normalized, kind, post.id)
-      }
+    for (const value of Array.isArray(post.media) ? post.media : []) {
+      const normalized = normalizeMediaValue(value)
+      if (normalized) this.enqueueImage(normalized, post.id)
     }
-    const avatar = normalizeMediaValue(post.userInfo?.avatar)
-    if (avatar)
-      this.enqueueMedia(avatar, 'user-avatar', post.id)
-    if (post.topicInfo)
-      this.enqueueTopicMedia(post.topicInfo, post.id)
   }
 
-  private enqueueMedia(rawUrl: string, kind: string, sourceId: string | number): MediaItem | undefined {
-    if (kind === 'video' && !this.opts.includeVideo)
-      return
+  private enqueueImage(rawUrl: string, sourceId: number): MediaItem | undefined {
     let url: URL
     try {
       url = new URL(rawUrl, `https://${this.host}/`)
@@ -1192,7 +1079,7 @@ export class SiteCrawler {
     catch {
       return
     }
-    if (!/^https?:$/.test(url.protocol))
+    if (!/^https?:$/.test(url.protocol) || isVideoPath(url))
       return
     const key = url.toString()
     const existing = this.mediaSeen.get(key)
@@ -1201,7 +1088,7 @@ export class SiteCrawler {
     this.stats.mediaDiscovered++
 
     const filePath = path.join(this.mediaDir, mediaRelativePath(url, this.host))
-    const task = { url: key, filePath, kind, sourceId }
+    const task = { url: key, filePath, sourceId }
     this.mediaSeen.set(key, task)
     this.mediaTasks.push(task)
     return task
@@ -1215,7 +1102,7 @@ export class SiteCrawler {
     return fs.stat(output).catch(() => stat)
   }
 
-  private async downloadMedia(imageOnly = false): Promise<void> {
+  private async downloadMedia(): Promise<void> {
     const tasks = this.mediaTasks
     this.log(`[${this.host}] downloading media: ${tasks.length}`)
     let done = 0
@@ -1225,18 +1112,18 @@ export class SiteCrawler {
         const stat = await this.mediaFileStat(task.filePath)
         if (stat?.isFile() && stat.size > 0) {
           this.stats.mediaSkipped++
-          this.stats.mediaBytes += stat.size
+          this.stats.skippedBytes += stat.size
           return
         }
         if (stat?.isFile() && !this.opts.stageDir)
           await fs.rm(task.filePath, { force: true })
-        const { bytes, contentType } = await this.http.downloadTo(task.url, this.outputPath(task.filePath), imageOnly, this.opts.incremental)
+        const { bytes, contentType } = await this.http.downloadTo(task.url, this.outputPath(task.filePath), true, this.opts.incremental)
         this.stats.mediaDownloaded++
-        this.stats.mediaBytes += bytes
+        this.stats.downloadedBytes += bytes
         await this.mediaFile.append({
           url: task.url,
           path: path.relative(this.baseDir, task.filePath),
-          kind: task.kind,
+          kind: 'image',
           sourceId: task.sourceId,
           bytes,
           contentType,

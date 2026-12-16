@@ -101,9 +101,9 @@ export function scheduledRefreshArgs(root: string): string[] {
   return [path.join(root, 'src', 'auth', 'refresh-tokens.ts'), '--once', '--lead-minutes', String(SCHEDULE_TOKEN_LEAD_MINUTES)]
 }
 
-export function scheduledCrawlArgs(root: string, parallelSites: boolean): string[] {
+export function scheduledCrawlArgs(root: string, parallelSites: boolean, now = new Date()): string[] {
   return [path.join(root, 'src', 'cli.ts'), '--incremental', '--out', 'data',
-    ...(parallelSites ? ['--parallel-sites'] : []), '--adaptive-topic-pages']
+    ...(parallelSites ? ['--parallel-sites'] : []), zonedParts(now).hour < 12 ? '--refresh-topic-baseline' : '--adaptive-topic-pages']
 }
 
 /** 计划任务继承到的环境可能带旧 token。删掉后，子进程从刚写回的 .env 重新加载。 */

@@ -5,7 +5,7 @@ import path from 'node:path'
 import { archiveBuilderStamp } from './archive-builder-stamp.ts'
 import { archiveInputRevision, fileStamp, publicationStamp } from './publication-stamp.ts'
 import { withArchiveLock } from './archive-lock.ts'
-import { comparePostImages, type CrawlOptions, type PostImageRecord, mediaRelativePath, postTags, SiteCrawler } from '../crawler/crawler.ts'
+import { comparePostImages, type CrawlOptions, type PostImageRecord, isVideoPath, mediaRelativePath, postTags, SiteCrawler } from '../crawler/crawler.ts'
 import { crawlWorkDir, installSiteFiles } from '../crawler/staged-files.ts'
 import { readDeletedPosts, recordDeletedPosts, type DeletedPost } from '../posts/deleted-posts.ts'
 import { cleanupResidue } from './deleted-residue.ts'
@@ -565,6 +565,7 @@ async function postRecord(archiveRoot: string, outDir: string, host: string, pos
       images.push({ url: raw, path: null })
       continue
     }
+    if (isVideoPath(new URL(located.url))) continue
     const outside = path.join(path.resolve(outDir), host, 'media', path.relative(path.join(archiveRoot, host, 'media'), located.absolute))
     await copyIfAbsent(outside, located.absolute)
     images.push({ url: located.url, path: await fileExists(located.absolute) ? located.relative : null })

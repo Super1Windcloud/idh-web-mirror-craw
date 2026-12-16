@@ -26,8 +26,7 @@ function apiGroup(apiPath: string): RequestGroup {
     case 'post/lastPostNew': return 'mainList'
     case 'topic/list':
     case 'topic/hot':
-    case 'topic/classList':
-    case 'topic/detail': return 'topicDirectory'
+    case 'topic/classList': return 'topicDirectory'
     case 'post/getListByTopicId': return 'topicPosts'
     case 'post/detail': return 'postDetail'
     default: return 'otherApi'
