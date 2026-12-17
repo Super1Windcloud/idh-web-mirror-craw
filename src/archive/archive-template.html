@@ -1568,18 +1568,20 @@
     const key = columns + ':' + range.start + ':' + range.end
     if (key === renderedKey)
       return
-    // Filtering and moving favorites preserve archive order, even when row indices shift.
     const posts = shown.slice(range.start, range.end)
     const visiblePosts = new Set(posts)
+    const mounted = new Map()
     for (const card of [...cardWindow.children]) {
-      if (!visiblePosts.has(cardPosts.get(card))) unmountCard(card)
+      const post = cardPosts.get(card)
+      if (!visiblePosts.has(post)) unmountCard(card)
+      else mounted.set(post, card)
     }
     let next = cardWindow.firstElementChild
     for (const post of posts) {
       if (next && cardPosts.get(next) === post)
         next = next.nextElementSibling
       else
-        cardWindow.insertBefore(postCard(post), next)
+        cardWindow.insertBefore(mounted.get(post) ?? postCard(post), next)
     }
     renderedStart = range.start
     renderedKey = key
@@ -1667,6 +1669,14 @@
     favoritesView.textContent = favoriteCount ? '收藏夹（' + pack(favoriteCount) + '）' : '收藏夹'
     // Build alternatives before applying the exact value so users can switch between matches.
     renderFilterValues(items)
+    if (showingFavorites) {
+      // The server returns newest first. A merged post uses its most recent source.
+      const rank = new Map([...favoriteKeys].map((key, index) => [key, index]))
+      const positions = new Map()
+      for (const item of items)
+        positions.set(item, Math.min(...item.sourceKeys.map(key => rank.get(key) ?? Infinity)))
+      items.sort((a, b) => positions.get(a) - positions.get(b))
+    }
     const filtered = items.filter(({ post }) => matchesFilter(post)).map(({ post }) => post)
     let unchanged = 0
     if (!resetSelection) {

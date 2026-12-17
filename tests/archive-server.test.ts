@@ -74,6 +74,29 @@ test('favorites persist across server restarts and merge simultaneous edits', as
   }
 })
 
+test('favorites return newest first across restore, reload and removal without rewriting file order', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-favorites-order-'))
+  await fs.writeFile(path.join(root, 'index.html'), '<html></html>')
+  const server = await startArchiveServer(root)
+  const url = server.url + '/archive/favorites'
+  const update = async (body: object) => (await fetch(url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  })).json()
+  try {
+    const times = [null, '2026-12-11T09:00:00+08:00', '2026-12-11T02:00:00Z', 'invalid']
+    const text = times.map((favoritedAt, id) => JSON.stringify({ site: 'idh166.com', id, favoritedAt })).join('\n') + '\n'
+    const keys = [2, 1, 0, 3].map(id => 'idh166.com#' + id)
+    expect(await update({ action: 'restore', text })).toEqual({ keys })
+    expect(await (await fetch(url)).json()).toEqual({ keys })
+    expect(await fs.readFile(path.join(root, 'favorites.jsonl'), 'utf8')).toBe(text)
+    expect(await update({ action: 'remove', keys: [keys[1]] })).toEqual({ keys: [keys[0], ...keys.slice(2)] })
+  }
+  finally {
+    await server.close()
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
 test('migration preserves keyed versions, import history and an empty JSONL after removing all favorites', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-favorites-migrate-'))
   const jsonl = path.join(root, 'favorites.jsonl')

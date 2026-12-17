@@ -97,10 +97,17 @@ async function loadOrMigrate(root: string): Promise<Favorites> {
   return rows
 }
 
+function newestFirst(rows: Favorites): string[] {
+  return [...rows].map(([key, row]) => {
+    const time = row.favoritedAt ? Date.parse(row.favoritedAt) : NaN
+    return { key, time: Number.isFinite(time) ? time : -Infinity }
+  }).sort((a, b) => b.time - a.time).map(row => row.key)
+}
+
 export async function readArchiveFavorites(root: string): Promise<string[]> {
   const text = await readOptional(path.join(root, ARCHIVE_FAVORITES_FILE))
-  if (text !== undefined) return [...parseRows(text).keys()]
-  return withArchiveLock(root, async () => [...(await loadOrMigrate(root)).keys()], 20_000)
+  if (text !== undefined) return newestFirst(parseRows(text))
+  return withArchiveLock(root, async () => newestFirst(await loadOrMigrate(root)), 20_000)
 }
 
 export async function updateArchiveFavorites(root: string, action: FavoriteAction, keys: string[]): Promise<string[]> {
@@ -130,7 +137,7 @@ async function applyFavorites(root: string, action: FavoriteAction, incoming: Fa
       const snapshot = JSON.stringify([...incoming.keys()].sort())
       const fingerprint = createHash('sha256').update(snapshot).digest('hex')
       imports = importHistory(JSON.parse(await readOptional(importsFile) ?? '[]'))
-      if (imports.has(fingerprint)) return [...rows.keys()]
+      if (imports.has(fingerprint)) return newestFirst(rows)
       imports.add(fingerprint)
     }
     for (const [key, row] of incoming) {
@@ -139,6 +146,6 @@ async function applyFavorites(root: string, action: FavoriteAction, incoming: Fa
     }
     if (rows.size !== size) await saveRows(root, rows)
     if (imports) await writeAtomic(importsFile, JSON.stringify([...imports]) + '\n')
-    return [...rows.keys()]
+    return newestFirst(rows)
   }, 20_000)
 }
