@@ -7,6 +7,9 @@ import { ArchiveBuilderStaleError } from './archive-builder-stamp.ts'
 import { isFavoriteKeyList, readArchiveFavorites, restoreArchiveFavorites, updateArchiveFavorites, type FavoriteAction } from './archive-favorites.ts'
 import { deleteArchivePosts, type ArchiveSource } from './archive.ts'
 import { deletedPostKey } from '../posts/deleted-posts.ts'
+import { openScheduleLog } from '../schedule/schedule-log.ts'
+
+const ERROR_LOG = 'archive-error.log'
 
 const RELOAD_SCRIPT = `<script>
 (function () {
@@ -18,8 +21,8 @@ const RELOAD_SCRIPT = `<script>
   source.addEventListener('open', syncFavorites)
   source.addEventListener('favorites', syncFavorites)
   source.addEventListener('reload', function () {
-    window.dispatchEvent(new Event('archive-before-reload'))
-    location.reload()
+    if (window.dispatchEvent(new Event('archive-before-reload', { cancelable: true })))
+      location.reload()
   })
 })()
 </script>
@@ -81,7 +84,7 @@ function fileInArchive(root: string, urlPath: string): string | null {
     return path.join(root, 'index.html')
   const target = path.resolve(root, relative)
   const fromRoot = path.relative(root, target)
-  if (!fromRoot || fromRoot.startsWith('..') || path.isAbsolute(fromRoot))
+  if (!fromRoot || fromRoot.startsWith('..') || path.isAbsolute(fromRoot) || fromRoot.toLowerCase().startsWith(ERROR_LOG))
     return null
   return target
 }
@@ -144,6 +147,25 @@ export async function startArchiveServer(root: string, port = 0): Promise<Runnin
   const indexPath = path.join(archive, 'index.html')
   await fs.access(indexPath)
   let chain = Promise.resolve()
+  let logQueue = Promise.resolve()
+  function logDeletionError(phase: string, message: string, stack: string, sources: ArchiveSource[], time = new Date().toISOString()) {
+    const record = {
+      time, phase, message: message.slice(0, 4096), stack: stack.slice(0, 8192),
+      sources: sources.filter(s => typeof s?.site === 'string' && Number.isSafeInteger(s.id))
+        .map(s => ({ site: s.site.slice(0, 255), id: s.id })),
+    }
+    // Keep every line valid JSON even for unusually large batches.
+    const total = record.sources.length
+    while (Buffer.byteLength(JSON.stringify(record)) > 1_000_000)
+      record.sources.length = Math.floor(record.sources.length / 2)
+    const write = logQueue.then(async () => {
+      const log = await openScheduleLog(path.join(archive, ERROR_LOG))
+      log.write(JSON.stringify({ ...record, total }) + '\n')
+      await log.close()
+    })
+    logQueue = write.catch(error => console.error('删除错误日志写入失败', error))
+    return write
+  }
   const clients = new Set<http.ServerResponse>()
   let reloadTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -186,16 +208,33 @@ export async function startArchiveServer(root: string, port = 0): Promise<Runnin
   })
 
   async function handle(request: http.IncomingMessage, response: http.ServerResponse): Promise<void> {
+    let deleteSources: ArchiveSource[] | undefined
     try {
       const url = new URL(request.url ?? '/', 'http://127.0.0.1')
-      if (url.pathname === '/archive/favorites') {
+      if (url.pathname === '/archive/favorites' || url.pathname === '/archive/delete-error') {
         response.setHeader('Cache-Control', 'no-store')
         const bound = server.address()
         const host = request.headers.host?.toLowerCase()
         const origin = request.headers.origin
         if (!bound || typeof bound === 'string' || (host !== `127.0.0.1:${bound.port}` && host !== `localhost:${bound.port}`)
           || (origin && origin !== `http://${host}`)) {
-          sendJson(response, 403, { error: 'Favorites require the local archive origin' })
+          sendJson(response, 403, { error: 'Local archive origin required' })
+          return
+        }
+        if (url.pathname === '/archive/delete-error') {
+          if (request.method !== 'POST' || request.headers['content-type']?.split(';')[0]?.trim() !== 'application/json') {
+            sendJson(response, 400, { error: 'Expected a JSON POST' })
+            return
+          }
+          const report = JSON.parse(await readBody(request))
+          if (!['network', 'response', 'server', 'partial', 'render', 'favorites'].includes(report?.phase)
+            || typeof report.message !== 'string' || typeof report.stack !== 'string'
+            || typeof report.time !== 'string' || !Number.isFinite(Date.parse(report.time)) || !Array.isArray(report.sources)) {
+            sendJson(response, 400, { error: 'Invalid deletion report' })
+            return
+          }
+          await logDeletionError(report.phase, report.message, report.stack, report.sources, new Date(report.time).toISOString())
+          sendJson(response, 200, { logged: true })
           return
         }
         const sendFavorites = (saved: Awaited<ReturnType<typeof readArchiveFavorites>>) => {
@@ -232,13 +271,23 @@ export async function startArchiveServer(root: string, port = 0): Promise<Runnin
           sendJson(response, 400, { error: 'sources must be an array' })
           return
         }
+        deleteSources = body.sources
         const run = chain.then(() => deleteArchivePosts(archive, body.sources ?? []))
         chain = run.then(() => {}, () => {})
         const removed = await run
-        const favorites = removed.length
-          ? await updateArchiveFavorites(archive, 'remove', removed.map(source => deletedPostKey(source.site, source.id, source.contentKey))).catch(() => undefined)
-          : undefined
-        sendJson(response, 200, { removed, favoriteKeys: favorites?.keys, favoriteTimes: favorites?.times })
+        let favorites
+        let favoriteError
+        if (removed.length) {
+          try {
+            favorites = await updateArchiveFavorites(archive, 'remove', removed.map(source => deletedPostKey(source.site, source.id, source.contentKey)))
+          }
+          catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            const logged = await logDeletionError('favorites', message, error instanceof Error ? error.stack ?? '' : '', removed).then(() => true, () => false)
+            favoriteError = { message, logged }
+          }
+        }
+        sendJson(response, 200, { removed, favoriteKeys: favorites?.keys, favoriteTimes: favorites?.times, favoriteError })
         if (favorites) publish('favorites')
         return
       }
@@ -291,7 +340,10 @@ export async function startArchiveServer(root: string, port = 0): Promise<Runnin
       const message = error instanceof Error ? error.message : 'archive request failed'
       if (!response.headersSent) {
         const stale = error instanceof ArchiveBuilderStaleError
-        sendJson(response, stale ? 409 : 400, stale ? { error: message, code: 'stale-builder' } : { error: message })
+        const logged = deleteSources
+          ? await logDeletionError('server', message, error instanceof Error ? error.stack ?? '' : '', deleteSources).then(() => true, () => false)
+          : undefined
+        sendJson(response, stale ? 409 : 400, { error: message, code: stale ? 'stale-builder' : undefined, logged })
       }
       else
         response.destroy()

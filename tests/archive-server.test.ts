@@ -189,6 +189,37 @@ test('favorite writes notify open pages without reloading or exposing source key
   }
 })
 
+test('delete error reports stay local, serialize concurrent writes and wrap at 1 MiB', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-error-'))
+  const file = path.join(root, 'archive-error.log')
+  await fs.writeFile(path.join(root, 'index.html'), '<html></html>')
+  await fs.writeFile(file, Buffer.alloc(1024 * 1024))
+  const server = await startArchiveServer(root)
+  try {
+    const report = (id: number, origin = server.url, phase = 'render') => fetch(server.url + '/archive/delete-error', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin },
+      body: JSON.stringify({
+        phase, time: '2026-12-17T15:00:00.000Z', message: '渲染失败', stack: 'Error\n at refreshShown',
+        sources: [{ site: 'example.com', id, content: 'private' }],
+      }),
+    })
+    expect((await report(1, 'https://foreign.example')).status).toBe(403)
+    expect((await report(2, server.url, 'invalid')).status).toBe(400)
+    const responses = await Promise.all([report(3), report(4)])
+    for (const response of responses) expect(await response.json()).toEqual({ logged: true })
+    const rows = (await fs.readFile(file, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    expect(rows).toHaveLength(2)
+    expect(rows.map(row => row.sources[0].id).sort()).toEqual([3, 4])
+    expect(rows[0]).toMatchObject({ phase: 'render', message: '渲染失败', stack: 'Error\n at refreshShown' })
+    expect(rows[0].sources[0]).not.toHaveProperty('content')
+    expect((await fetch(server.url + '/archive-error.log')).ok).toBe(false)
+  }
+  finally {
+    await server.close()
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
 test('delete reports stale builder code and leaves the archive unchanged', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-server-stale-'))
   const indexPath = path.join(root, 'index.html')
@@ -205,7 +236,10 @@ test('delete reports stale builder code and leaves the archive unchanged', async
       body: JSON.stringify({ sources: [{ site: 'idh166.com', id: 1 }] }),
     })
     expect(response.status).toBe(409)
-    expect(await response.json()).toMatchObject({ code: 'stale-builder' })
+    expect(await response.json()).toMatchObject({ code: 'stale-builder', logged: true })
+    const report = JSON.parse(await fs.readFile(path.join(root, 'archive-error.log'), 'utf8'))
+    expect(report).toMatchObject({ phase: 'server', sources: [{ site: 'idh166.com', id: 1 }] })
+    expect(report.stack).toContain('ArchiveBuilderStaleError')
     expect(await fs.readFile(indexPath, 'utf8')).toBe('<html>keep</html>')
     expect(await fs.readFile(mergedPath, 'utf8')).toBe('{"site":"idh166.com","id":1}\n')
   }

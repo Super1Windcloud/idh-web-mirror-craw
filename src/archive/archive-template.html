@@ -266,6 +266,8 @@
   }
   .dialog-card {
     width: min(420px, 100%);
+    max-height: calc(100vh - 48px);
+    overflow: auto;
     margin: 0;
     padding: 22px 22px 16px;
     border: 1px solid var(--line);
@@ -275,6 +277,9 @@
   }
   #dialog-title { margin: 0 0 8px; font-size: 1.2rem; }
   #dialog-text { margin: 0; color: var(--muted); line-height: 1.6; overflow-wrap: anywhere; }
+  #dialog-details { margin-top: 12px; font-size: .88rem; }
+  #dialog-details summary { cursor: pointer; }
+  #dialog-details pre { max-height: 30vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
   .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
   #dialog-ok { color: var(--surface); background: var(--accent); border-color: transparent; }
   #dialog[data-tone='danger'] #dialog-ok { color: #fff; background: #8f2d2d; border-color: transparent; }
@@ -407,6 +412,7 @@
   <div class="dialog-card">
     <h2 id="dialog-title"></h2>
     <p id="dialog-text"></p>
+    <details id="dialog-details" hidden><summary>错误详情</summary><pre></pre></details>
     <div class="dialog-actions">
       <button type="button" id="dialog-cancel">取消</button>
       <button type="button" id="dialog-ok">确定</button>
@@ -465,6 +471,7 @@
   const dialog = document.querySelector('#dialog')
   const dialogTitle = document.querySelector('#dialog-title')
   const dialogText = document.querySelector('#dialog-text')
+  const dialogDetails = document.querySelector('#dialog-details')
   const dialogCancel = document.querySelector('#dialog-cancel')
   const dialogOk = document.querySelector('#dialog-ok')
   let dialogResolver = null
@@ -491,6 +498,7 @@
   let viewerIndex = 0
   let viewerWheel = 0
   let deleting = false
+  let reloadPending = false
   let searchable = []
   let shown = []
   let scopeSize = 0
@@ -1455,6 +1463,9 @@
     const previous = document.activeElement
     dialogTitle.textContent = options.title
     dialogText.textContent = options.text
+    dialogDetails.hidden = !options.detail
+    dialogDetails.open = false
+    dialogDetails.querySelector('pre').textContent = options.detail || ''
     dialogOk.textContent = options.confirmLabel
     dialog.dataset.tone = options.cancelLabel ? 'danger' : 'neutral'
     dialogCancel.hidden = !options.cancelLabel
@@ -1488,7 +1499,7 @@
   dialogCancel.addEventListener('click', () => closeDialog(false))
   dialogOk.addEventListener('click', () => closeDialog(true))
   dialog.addEventListener('click', (event) => {
-    if (event.target === dialog)
+    if (event.target === dialog && dialogDetails.hidden)
       closeDialog(false)
   })
   document.addEventListener('keydown', (event) => {
@@ -1498,8 +1509,50 @@
       return
     event.preventDefault()
     event.stopPropagation()
-    closeDialog(false)
+    if (dialogDetails.hidden) closeDialog(false)
   })
+
+  const pendingErrorKey = 'idh-archive-delete-errors'
+  let pendingErrors = []
+  let sendingErrors = false
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(pendingErrorKey) || '[]')
+    if (Array.isArray(saved)) pendingErrors = saved
+  }
+  catch { /* Storage may be disabled. */ }
+
+  function savePendingErrors() {
+    try {
+      if (pendingErrors.length) sessionStorage.setItem(pendingErrorKey, JSON.stringify(pendingErrors))
+      else sessionStorage.removeItem(pendingErrorKey)
+    }
+    catch { /* Keep the queue in memory. */ }
+  }
+
+  async function flushDeleteErrors() {
+    if (!canSaveFavorites || sendingErrors || !pendingErrors.length) return
+    sendingErrors = true
+    try {
+      while (pendingErrors.length) {
+        const response = await fetch('/archive/delete-error', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(pendingErrors[0]), signal: window.AbortSignal?.timeout?.(10000),
+        })
+        if (!response.ok || !(await response.json()).logged) return
+        pendingErrors.shift()
+        savePendingErrors()
+      }
+    }
+    catch { /* Retry the report, never the deletion, on reconnect. */ }
+    finally { sendingErrors = false }
+  }
+
+  function resumeReload() {
+    if (!reloadPending) return
+    reloadPending = false
+    if (window.dispatchEvent(new Event('archive-before-reload', { cancelable: true })))
+      location.reload()
+  }
 
   async function deletePosts(list) {
     if (!list.length || deleting || savingFavorite || !dialog.hidden) return
@@ -1519,34 +1572,26 @@
     }
     setBusy(true, list.length === 1 ? '正在删除…' : '正在删除 ' + pack(list.length) + ' 篇…')
     if (favoritesLoad) favoritesPending = true
-    let failed = false
-    let failureText = ''
+    let phase = 'network'
+    let failure
+    let logged = false
+    let stale = false
     try {
       const response = await fetch('/archive/delete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sources }),
       })
+      phase = 'response'
+      const payload = await response.json()
       if (!response.ok) {
-        let detail = ''
-        try {
-          const payload = await response.json()
-          if (payload && payload.code === 'stale-builder' && typeof payload.error === 'string')
-            detail = payload.error
-        }
-        catch {
-          detail = ''
-        }
-        throw new Error(detail || 'delete failed')
+        phase = 'server'
+        logged = payload?.logged === true
+        stale = payload?.code === 'stale-builder'
+        throw new Error(payload?.error || 'HTTP ' + response.status)
       }
-      let payload = null
-      try {
-        payload = await response.json()
-      }
-      catch {
-        throw new Error('数据源没有删除，帖子仍保留。')
-      }
-      const removed = new Set((Array.isArray(payload && payload.removed) ? payload.removed : []).map(sourceKey))
+      if (!Array.isArray(payload?.removed)) throw new Error('删除响应缺少 removed 列表')
+      const removed = new Set(payload.removed.map(sourceKey))
       const gone = []
       let kept = false
       for (const post of list) {
@@ -1556,6 +1601,7 @@
         else
           kept = true
       }
+      phase = kept ? 'partial' : 'render'
       if (gone.length) {
         const drop = new Set(gone.map(postKey))
         for (let index = archivePosts.length - 1; index >= 0; index--) {
@@ -1569,19 +1615,40 @@
         else for (const key of removed) favoriteTimes.delete(key)
         refreshShown(false)
       }
-      if (kept)
-        throw new Error('数据源没有删除，帖子仍保留。')
+      if (kept) throw new Error('已确认删除 ' + gone.length + ' 篇，共请求删除 ' + list.length + ' 篇。')
+      if (payload.favoriteError) {
+        phase = 'favorites'
+        logged = payload.favoriteError.logged === true
+        throw new Error(payload.favoriteError.message)
+      }
     }
     catch (error) {
-      failed = true
-      failureText = error && error.message && error.message !== 'delete failed' ? error.message : ''
+      const message = String(error?.message || error)
+      const stack = String(error?.stack || '')
+      const time = new Date().toISOString()
+      const messages = {
+        network: ['无法确认删除结果', '与本地归档服务的连接异常。请恢复连接并刷新核对，避免重复删除。'],
+        response: ['无法确认删除结果', '归档服务返回的数据不完整。请刷新核对后再操作。'],
+        server: ['删除出错', stale ? '归档代码已更新，本次删除已拒绝。请重启归档服务。' : '归档服务处理删除时出错。请先核对归档，避免重复删除。'],
+        partial: ['未能确认全部删除', '部分或全部帖子未收到删除确认，请刷新核对。'],
+        render: ['删除成功，页面更新失败', '归档服务已确认删除。关闭提示后将刷新页面，无需重复删除。'],
+        favorites: ['删除成功，收藏清理失败', '帖子已删除，收藏记录可能仍有残留。请检查收藏文件，无需重复删除。'],
+      }
+      const [title, text] = messages[phase]
+      failure = { title, text, detail: time + '\n' + (stack || message), confirmLabel: '知道了' }
+      if (phase === 'render') reloadPending = true
+      if (!logged && canSaveFavorites) {
+        pendingErrors.push({ time, phase, message: message.slice(0, 4096), stack: stack.slice(0, 8192), sources: sources.map(({ site, id }) => ({ site, id })) })
+        savePendingErrors()
+        void flushDeleteErrors()
+      }
     }
     finally {
       setBusy(false)
       if (favoritesPending) ensureFavoritesLoaded()
     }
-    if (failed)
-      await askDialog({ title: '没有删除', text: failureText || '数据源没有删除，帖子仍保留。请先运行 npm run server，再用它打开的页面删除。', confirmLabel: '知道了' })
+    if (failure) await askDialog(failure)
+    resumeReload()
   }
 
   function columnCount() {
@@ -1804,7 +1871,12 @@
   }
 
   // Carry filters across the server's reload only, scoped to this tab and history entry.
-  window.addEventListener('archive-before-reload', () => {
+  window.addEventListener('archive-before-reload', event => {
+    if (deleting || (!dialogDetails.hidden && !dialog.hidden)) {
+      event.preventDefault()
+      reloadPending = true
+      return
+    }
     const archiveFilters = {
       favorites: showingFavorites,
       search: search.value,
@@ -1941,6 +2013,9 @@
   restoreFilters()
   refreshShown(true)
   if (canSaveFavorites) {
+    window.addEventListener('online', flushDeleteErrors)
+    window.addEventListener('archive-favorites-changed', flushDeleteErrors)
+    void flushDeleteErrors()
     window.addEventListener('archive-favorites-changed', syncFavorites)
     if (!window.EventSource) window.addEventListener('focus', syncFavorites)
     window.addEventListener('pageshow', event => {

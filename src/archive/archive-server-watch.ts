@@ -121,6 +121,7 @@ async function main(): Promise<void> {
     files: [
       entry,
       path.join(root, 'src/archive/archive-favorites.ts'),
+      path.join(root, 'src/schedule/schedule-log.ts'),
       path.join(root, 'src/archive/archive.ts'),
       path.join(root, 'src/archive/deleted-residue.ts'),
       path.join(root, 'src/shared/atomic-file.ts'),

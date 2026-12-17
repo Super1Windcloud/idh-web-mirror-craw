@@ -4,6 +4,7 @@ import path from 'node:path'
 import { expect, test, vi } from 'vitest'
 import { archiveBuilderStamp, ArchiveBuilderStaleError } from '../src/archive/archive-builder-stamp.ts'
 import { deleteArchivePosts, publishIncrementalArchive } from '../src/archive/archive.ts'
+import { startArchiveServer } from '../src/archive/archive-server.ts'
 import { cleanupDeleted } from '../src/archive/cleanup-deleted.ts'
 import { runScheduledAudit } from '../src/schedule/schedule-deleted-content-key.ts'
 import { crawlWorkDir } from '../src/crawler/staged-files.ts'
@@ -39,6 +40,27 @@ async function fixture(): Promise<string> {
   await fs.writeFile(path.join(root, 'index.html'), '<html></html>')
   return root
 }
+
+test('a broken favorites file does not hide a committed deletion', async () => {
+  const root = await fixture()
+  const server = await startArchiveServer(root)
+  try {
+    const sources = [{ site: 'idh166.com', id: 1 }]
+    await fs.writeFile(path.join(root, 'favorites.jsonl'), 'invalid json')
+    const response = await fetch(server.url + '/archive/delete', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sources }),
+    })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ removed: sources, favoriteError: { logged: true } })
+    expect(JSON.parse(await fs.readFile(path.join(root, 'archive-error.log'), 'utf8'))).toMatchObject({ phase: 'favorites', sources })
+    expect(await fs.readFile(path.join(root, 'favorites.jsonl'), 'utf8')).toBe('invalid json')
+    expect(await fs.readFile(path.join(root, 'posts-merged.jsonl'), 'utf8')).not.toContain('unique body')
+  }
+  finally {
+    await server.close()
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
 
 test.each(['interactive', 'scheduled'])('%s deletion removes only the old version media and its manifest entries', async mode => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'version-media-'))
