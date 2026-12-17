@@ -1,10 +1,9 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { createWriteStream, type WriteStream } from 'node:fs'
-import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { siteAuthEntries } from '../auth/login.ts'
+import { openScheduleLog, type ScheduleLog } from './schedule-log.ts'
 import { registerDailyTask, removeDailyTask, showDailyTask } from './windows-daily-task.ts'
 
 export const CRAWL_TASK_NAME = 'idh-crawl-incremental'
@@ -178,7 +177,7 @@ async function installTask(clock: DailyClock): Promise<void> {
   console.log(`每隔 12 小时执行，前两次为 ${starts.map(formatShanghai).join('、')}（北京时间）`)
   console.log(`计划任务下次运行: ${next}`)
   console.log('每次运行先检查 token。缺失、被拒绝或 12 小时内到期时，按 just login 重新登录并写回 .env，再执行增量归档。')
-  console.log('日志追加到 data/schedule-crawl.log')
+  console.log('日志写入 data/schedule-crawl.log，超过 1 MiB 时从头覆盖')
   console.log('用户未登录时任务不会启动。错过触发时刻后，下次登录会补跑。')
 }
 
@@ -191,7 +190,7 @@ async function removeTask(): Promise<void> {
   console.log(`已删除计划任务 ${CRAWL_TASK_NAME}`)
 }
 
-function writeChunk(log: WriteStream, chunk: Buffer, error = false): void {
+function writeChunk(log: ScheduleLog, chunk: Buffer, error = false): void {
   if (error)
     process.stderr.write(chunk)
   else
@@ -199,7 +198,7 @@ function writeChunk(log: WriteStream, chunk: Buffer, error = false): void {
   log.write(chunk)
 }
 
-function pipeChild(child: ChildProcess, log: WriteStream): Promise<number> {
+function pipeChild(child: ChildProcess, log: ScheduleLog): Promise<number> {
   child.stdout?.on('data', (chunk: Buffer) => writeChunk(log, chunk))
   child.stderr?.on('data', (chunk: Buffer) => writeChunk(log, chunk, true))
   return new Promise((resolve, reject) => {
@@ -264,8 +263,7 @@ async function runCrawl(parallelSites: boolean): Promise<number> {
   const root = projectRoot()
   process.chdir(root)
   const logPath = path.join(root, 'data', 'schedule-crawl.log')
-  await mkdir(path.dirname(logPath), { recursive: true })
-  const log = createWriteStream(logPath, { flags: 'a' })
+  const log = await openScheduleLog(logPath)
   const writeLine = (line: string) => {
     const text = `${line}\n`
     process.stdout.write(text)
@@ -304,10 +302,7 @@ async function runCrawl(parallelSites: boolean): Promise<number> {
   }
   finally {
     log.write(`[${new Date().toISOString()}] 结束 exit=${code}\n`)
-    await new Promise((resolve, reject) => {
-      log.end(() => resolve(undefined))
-      log.on('error', reject)
-    })
+    await log.close()
   }
 }
 

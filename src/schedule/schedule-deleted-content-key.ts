@@ -1,5 +1,3 @@
-import { createWriteStream } from 'node:fs'
-import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
@@ -9,6 +7,7 @@ import { withArchiveLock } from '../archive/archive-lock.ts'
 import { auditAndPruneDeletedRecords } from '../posts/deleted-content-key.ts'
 import { cleanupArchiveUnlocked } from '../archive/cleanup-deleted.ts'
 import { crawlWorkDir } from '../crawler/staged-files.ts'
+import { openScheduleLog } from './schedule-log.ts'
 import { formatShanghai, parseScheduleArgs, taskBoundary, twiceDailyRuns, type DailyClock } from './schedule-crawl.ts'
 import { registerDailyTask, removeDailyTask, showDailyTask } from './windows-daily-task.ts'
 
@@ -34,7 +33,7 @@ async function installTask(clock: DailyClock): Promise<void> {
   console.log(`每隔 12 小时执行，前两次为 ${starts.map(formatShanghai).join('、')}（北京时间）`)
   console.log(`计划任务下次运行: ${next}`)
   console.log('核对归档删除记录，移除无 contentKey 的旧记录，修复合并索引中的已删除版本，清理匹配副本、孤立图片和失效媒体清单行。')
-  console.log('日志追加到 data/schedule-deleted-content-key.log')
+  console.log('日志写入 data/schedule-deleted-content-key.log，超过 1 MiB 时从头覆盖')
   console.log('用户未登录时任务不会启动。错过触发时刻后，下次登录会补跑。')
 }
 
@@ -52,8 +51,7 @@ async function runPrune(): Promise<number> {
   const root = projectRoot()
   const archiveDir = await pinArchiveRoot(path.join(root, 'data'))
   const logPath = path.join(root, 'data', 'schedule-deleted-content-key.log')
-  await mkdir(path.dirname(logPath), { recursive: true })
-  const log = createWriteStream(logPath, { flags: 'a' })
+  const log = await openScheduleLog(logPath)
   const write = (line: string) => {
     console.log(line)
     log.write(`${line}\n`)
@@ -76,10 +74,7 @@ async function runPrune(): Promise<number> {
     write(error instanceof Error ? error.message : '核对删除记录失败')
   }
   write(`[${new Date().toISOString()}] 结束 exit=${code}`)
-  await new Promise((resolve, reject) => {
-    log.end(() => resolve(undefined))
-    log.on('error', reject)
-  })
+  await log.close()
   return code
 }
 
