@@ -76,7 +76,8 @@
   input[type="checkbox"] { width: 1.05rem; min-width: 1.05rem; height: 1.05rem; min-height: 1.05rem; padding: 0; accent-color: var(--accent); }
   input::placeholder { color: var(--muted); opacity: 1; }
   .archive-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; min-height: 30px; }
-  .range-tools { display: flex; align-items: center; gap: 10px; }
+  .range-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .range-tools select { width: auto; min-height: 30px; padding: 3px 6px; font-size: .88rem; }
   .range-tools button { min-height: 30px; padding: 3px 8px; font-size: .88rem; color: var(--accent); }
   #range-toggle { display: flex; align-items: center; gap: 8px; border-color: transparent; background: none; }
   #range-toggle::after { content: ''; width: 7px; height: 7px; margin: 0 2px 3px 0; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
@@ -332,6 +333,12 @@
     </div>
     <div class="archive-summary">
       <div class="range-tools">
+        <select id="sort-order" aria-label="帖子排序">
+          <option value="posted-desc">最新发布</option>
+          <option value="posted-asc">最早发布</option>
+          <option value="saved-desc">最近收藏</option>
+          <option value="saved-asc">最早收藏</option>
+        </select>
         <button type="button" id="range-toggle" aria-controls="range-panel" aria-expanded="false" title="按 Esc 清空范围">范围筛选</button>
         <p class="status" id="status" role="status"></p>
       </div>
@@ -401,6 +408,16 @@
   const archivePosts = JSON.parse(document.querySelector('#post-data').textContent)
   const pack = number => number.toLocaleString('zh-CN')
   const search = document.querySelector('#search')
+  const sortOrder = document.querySelector('#sort-order')
+  const sortChoices = { home: 'posted-desc', favorites: 'saved-desc' }
+  for (const view of Object.keys(sortChoices)) {
+    try {
+      const value = localStorage.getItem('idh-archive-sort-' + view)
+      if (Array.from(sortOrder.options).some(option => option.value === value)
+        && (view === 'favorites' || value.startsWith('posted-'))) sortChoices[view] = value
+    }
+    catch { /* Keep in-memory preferences when storage is disabled. */ }
+  }
   const filterKind = document.querySelector('#filter-kind')
   const filterValue = document.querySelector('#filter-value')
   const rangeToggle = document.querySelector('#range-toggle')
@@ -461,10 +478,10 @@
   let scopeSize = 0
   let showingFavorites = false
   const legacyFavoriteStorageKey = 'idh-archive-favorites-v1'
-  const favoritesEndpoint = '/archive/favorites'
+  const favoritesEndpoint = '/archive/favorites?times'
   const canSaveFavorites = location.protocol === 'http:' || location.protocol === 'https:'
   favoriteTransfer.textContent = canSaveFavorites ? '导入收藏' : '导出旧收藏'
-  let favoriteKeys = canSaveFavorites ? new Set() : new Set(readLegacyFavoriteKeys())
+  let favoriteTimes = new Map(canSaveFavorites ? [] : readLegacyFavoriteKeys().map(key => [key, null]))
   let favoritesLoad = null
   let savingFavorite = false
   let renderedStart = 0
@@ -523,7 +540,12 @@
     if (!response.ok) throw new Error('Favorites request failed')
     const saved = await response.json()
     if (!Array.isArray(saved.keys)) throw new Error('Invalid favorites response')
-    return new Set(saved.keys)
+    return favoriteMap(saved.keys, saved.times)
+  }
+
+  function favoriteMap(keys, times) {
+    // Older servers only provide keys in newest-first order.
+    return new Map(keys.map((key, index) => [key, times ? times[index] : -index]))
   }
 
   async function loadFavorites() {
@@ -534,7 +556,7 @@
       try { window.localStorage.removeItem(legacyFavoriteStorageKey) }
       catch { /* The server remembers completed imports. */ }
     }
-    favoriteKeys = saved
+    favoriteTimes = saved
     showFavoriteNote('')
     refreshShown(false)
   }
@@ -548,7 +570,7 @@
   }
 
   function exportLegacyFavorites() {
-    const lines = [...favoriteKeys].map(key => {
+    const lines = [...favoriteTimes.keys()].map(key => {
       const [site, rawId, contentKey] = key.split('#')
       const id = Number.isSafeInteger(Number(rawId)) ? Number(rawId) : rawId
       return JSON.stringify({ site, id, contentKey, favoritedAt: null }) + '\n'
@@ -568,7 +590,7 @@
       if (file.size > 1_000_000) throw new Error('File too large')
       const text = await file.text()
       await ensureFavoritesLoaded()
-      favoriteKeys = await requestFavorites('restore', text)
+      favoriteTimes = await requestFavorites('restore', text)
       showFavoriteNote('')
       refreshShown(false)
     }
@@ -587,7 +609,7 @@
     const action = showingFavorites ? 'remove' : 'add'
     try {
       await ensureFavoritesLoaded()
-      favoriteKeys = await requestFavorites(action, post.sources.map(sourceKey))
+      favoriteTimes = await requestFavorites(action, post.sources.map(sourceKey))
       showFavoriteNote('')
     }
     catch {
@@ -608,6 +630,10 @@
 
   function setView(favorites) {
     showingFavorites = favorites
+    for (const option of sortOrder.options) {
+      option.hidden = option.disabled = !favorites && option.value.startsWith('saved-')
+    }
+    sortOrder.value = sortChoices[favorites ? 'favorites' : 'home']
     homeView.setAttribute('aria-pressed', String(!favorites))
     favoritesView.setAttribute('aria-pressed', String(favorites))
   }
@@ -647,6 +673,7 @@
   function remember(post) {
     return {
       post,
+      posted: typeof post.createTime === 'string' ? Date.parse(post.createTime.trim().replace(' ', 'T')) : NaN,
       sourceKeys: post.sources.map(sourceKey),
       text: [postName(post), ...placeList(post), post.content, ...tagList(post), ...post.sources.flatMap(source => [source.id, postUrl(source)])].join('\n').toLocaleLowerCase(),
     }
@@ -1189,7 +1216,7 @@
       + (shown.length === scopeSize ? '' : '，共 ' + pack(scopeSize) + ' 篇')
     empty.textContent = showingFavorites && !scopeSize ? '收藏夹还没有帖子。' : '没有符合条件的帖子。'
     empty.hidden = shown.length !== 0
-    favoriteTransfer.hidden = !showingFavorites || (!canSaveFavorites && !favoriteKeys.size)
+    favoriteTransfer.hidden = !showingFavorites || (!canSaveFavorites && !favoriteTimes.size)
     more.hidden = true
     updateBulk()
   }
@@ -1479,8 +1506,8 @@
         searchable = searchable.filter(item => !drop.has(postKey(item.post)))
         for (const post of gone)
           selected.delete(postKey(post))
-        if (Array.isArray(payload?.favoriteKeys)) favoriteKeys = new Set(payload.favoriteKeys)
-        else for (const key of removed) favoriteKeys.delete(key)
+        if (Array.isArray(payload?.favoriteKeys)) favoriteTimes = favoriteMap(payload.favoriteKeys, payload.favoriteTimes)
+        else for (const key of removed) favoriteTimes.delete(key)
         refreshShown(false)
       }
       if (kept)
@@ -1659,7 +1686,7 @@
     let favoriteCount = 0
     scopeSize = 0
     for (const item of searchable) {
-      const favorite = item.sourceKeys.some(key => favoriteKeys.has(key))
+      const favorite = item.sourceKeys.some(key => favoriteTimes.has(key))
       if (favorite) favoriteCount++
       if (favorite !== showingFavorites) continue
       scopeSize++
@@ -1669,15 +1696,15 @@
     favoritesView.textContent = favoriteCount ? '收藏夹（' + pack(favoriteCount) + '）' : '收藏夹'
     // Build alternatives before applying the exact value so users can switch between matches.
     renderFilterValues(items)
-    if (showingFavorites) {
-      // The server returns newest first. A merged post uses its most recent source.
-      const rank = new Map([...favoriteKeys].map((key, index) => [key, index]))
-      const positions = new Map()
-      for (const item of items)
-        positions.set(item, Math.min(...item.sourceKeys.map(key => rank.get(key) ?? Infinity)))
-      items.sort((a, b) => positions.get(a) - positions.get(b))
-    }
-    const filtered = items.filter(({ post }) => matchesFilter(post)).map(({ post }) => post)
+    const byFavorite = sortOrder.value.startsWith('saved-')
+    const direction = sortOrder.value.endsWith('-asc') ? 1 : -1
+    const filtered = items.filter(({ post }) => matchesFilter(post)).map(item => {
+      // A merged post has one effective favorite time in either direction.
+      const time = byFavorite
+        ? Math.max(...item.sourceKeys.map(key => favoriteTimes.get(key) ?? -Infinity))
+        : item.posted
+      return { post: item.post, order: Number.isFinite(time) ? direction * time : Infinity }
+    }).sort((a, b) => a.order - b.order).map(item => item.post)
     let unchanged = 0
     if (!resetSelection) {
       while (unchanged < filtered.length && filtered[unchanged] === shown[unchanged])
@@ -1740,6 +1767,14 @@
   }
 
   homeView.addEventListener('click', () => switchView(false))
+  sortOrder.addEventListener('change', () => {
+    const view = showingFavorites ? 'favorites' : 'home'
+    sortChoices[view] = sortOrder.value
+    try { localStorage.setItem('idh-archive-sort-' + view, sortOrder.value) }
+    catch { /* The choice still applies until reload. */ }
+    feed.scrollTop = 0
+    refreshShown(false)
+  })
   favoritesView.addEventListener('click', () => switchView(true))
   favoriteTransfer.addEventListener('click', () => {
     if (canSaveFavorites) favoriteFile.click()
@@ -1832,6 +1867,7 @@
     renderedKey = ''
     renderWindow()
   }).observe(pageMain)
+  setView(false)
   restoreFilters()
   refreshShown(true)
   if (canSaveFavorites)

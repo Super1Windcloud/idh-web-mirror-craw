@@ -88,6 +88,9 @@ test('favorites return newest first across restore, reload and removal without r
     const keys = [2, 1, 0, 3].map(id => 'idh166.com#' + id)
     expect(await update({ action: 'restore', text })).toEqual({ keys })
     expect(await (await fetch(url)).json()).toEqual({ keys })
+    expect(await (await fetch(url + '?times')).json()).toEqual({
+      keys, times: [Date.parse(times[2]!), Date.parse(times[1]!), null, null],
+    })
     expect(await fs.readFile(path.join(root, 'favorites.jsonl'), 'utf8')).toBe(text)
     expect(await update({ action: 'remove', keys: [keys[1]] })).toEqual({ keys: [keys[0], ...keys.slice(2)] })
   }

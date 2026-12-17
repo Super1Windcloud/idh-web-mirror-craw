@@ -97,20 +97,26 @@ async function loadOrMigrate(root: string): Promise<Favorites> {
   return rows
 }
 
-function newestFirst(rows: Favorites): string[] {
-  return [...rows].map(([key, row]) => {
-    const time = row.favoritedAt ? Date.parse(row.favoritedAt) : NaN
-    return { key, time: Number.isFinite(time) ? time : -Infinity }
-  }).sort((a, b) => b.time - a.time).map(row => row.key)
+interface FavoriteSnapshot {
+  keys: string[]
+  times: (number | null)[]
 }
 
-export async function readArchiveFavorites(root: string): Promise<string[]> {
+function newestFirst(rows: Favorites): FavoriteSnapshot {
+  const sorted = [...rows].map(([key, row]) => {
+    const time = row.favoritedAt ? Date.parse(row.favoritedAt) : NaN
+    return { key, time: Number.isFinite(time) ? time : -Infinity }
+  }).sort((a, b) => b.time - a.time)
+  return { keys: sorted.map(row => row.key), times: sorted.map(row => Number.isFinite(row.time) ? row.time : null) }
+}
+
+export async function readArchiveFavorites(root: string): Promise<FavoriteSnapshot> {
   const text = await readOptional(path.join(root, ARCHIVE_FAVORITES_FILE))
   if (text !== undefined) return newestFirst(parseRows(text))
   return withArchiveLock(root, async () => newestFirst(await loadOrMigrate(root)), 20_000)
 }
 
-export async function updateArchiveFavorites(root: string, action: FavoriteAction, keys: string[]): Promise<string[]> {
+export async function updateArchiveFavorites(root: string, action: FavoriteAction, keys: string[]): Promise<FavoriteSnapshot> {
   if (!keys.length) return readArchiveFavorites(root)
   if (!isFavoriteKeyList(keys)) throw new Error('Invalid favorite keys')
   const additions: Favorites = new Map()
@@ -119,7 +125,7 @@ export async function updateArchiveFavorites(root: string, action: FavoriteActio
   return applyFavorites(root, action, additions)
 }
 
-export async function restoreArchiveFavorites(root: string, text: string): Promise<string[]> {
+export async function restoreArchiveFavorites(root: string, text: string): Promise<FavoriteSnapshot> {
   const first = text.trimStart().split(/\r?\n/, 1)[0]
   const rows = first === '{' || /^\{\s*"(?:version|keys|legacyImports)"\s*:/.test(first)
     ? parseLegacy(text).rows
@@ -127,7 +133,7 @@ export async function restoreArchiveFavorites(root: string, text: string): Promi
   return applyFavorites(root, 'add', rows)
 }
 
-async function applyFavorites(root: string, action: FavoriteAction, incoming: Favorites): Promise<string[]> {
+async function applyFavorites(root: string, action: FavoriteAction, incoming: Favorites): Promise<FavoriteSnapshot> {
   return withArchiveLock(root, async () => {
     const rows = await loadOrMigrate(root)
     const size = rows.size

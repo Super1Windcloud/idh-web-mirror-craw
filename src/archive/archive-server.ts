@@ -193,8 +193,10 @@ export async function startArchiveServer(root: string, port = 0): Promise<Runnin
           sendJson(response, 403, { error: 'Favorites require the local archive origin' })
           return
         }
+        const sendFavorites = (saved: Awaited<ReturnType<typeof readArchiveFavorites>>) =>
+          sendJson(response, 200, url.searchParams.has('times') ? saved : { keys: saved.keys })
         if (request.method === 'GET') {
-          sendJson(response, 200, { keys: await readArchiveFavorites(archive) })
+          sendFavorites(await readArchiveFavorites(archive))
           return
         }
         if (request.method !== 'POST') {
@@ -207,14 +209,14 @@ export async function startArchiveServer(root: string, port = 0): Promise<Runnin
         }
         const body = JSON.parse(await readBody(request)) as { action?: FavoriteAction | 'restore'; keys?: unknown; text?: unknown } | null
         if (body?.action === 'restore' && typeof body.text === 'string') {
-          sendJson(response, 200, { keys: await restoreArchiveFavorites(archive, body.text) })
+          sendFavorites(await restoreArchiveFavorites(archive, body.text))
           return
         }
         if ((body?.action !== 'add' && body?.action !== 'remove' && body?.action !== 'import') || !isFavoriteKeyList(body.keys)) {
           sendJson(response, 400, { error: 'Invalid favorites update' })
           return
         }
-        sendJson(response, 200, { keys: await updateArchiveFavorites(archive, body.action, body.keys) })
+        sendFavorites(await updateArchiveFavorites(archive, body.action, body.keys))
         return
       }
       if (request.method === 'POST' && url.pathname === '/archive/delete') {
@@ -226,10 +228,10 @@ export async function startArchiveServer(root: string, port = 0): Promise<Runnin
         const run = chain.then(() => deleteArchivePosts(archive, body.sources ?? []))
         chain = run.then(() => {}, () => {})
         const removed = await run
-        const favoriteKeys = removed.length
+        const favorites = removed.length
           ? await updateArchiveFavorites(archive, 'remove', removed.map(source => deletedPostKey(source.site, source.id, source.contentKey))).catch(() => undefined)
           : undefined
-        sendJson(response, 200, { removed, favoriteKeys })
+        sendJson(response, 200, { removed, favoriteKeys: favorites?.keys, favoriteTimes: favorites?.times })
         return
       }
       if (request.method === 'GET' && url.pathname === '/archive/reload') {
