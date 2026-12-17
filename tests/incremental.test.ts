@@ -46,8 +46,6 @@ test('incremental crawl prints listed posts that already have a local deletion r
       body = { code: 0, result: { data: page === '1' ? [{ id: 5 }, { id: 6 }] : [] } }
     else if (url.pathname.endsWith('/post/detail'))
       body = { code: 0, result: { id: Number(url.searchParams.get('id')), title: 'kept', content: 'body' } }
-    else if (url.pathname.endsWith('/comment/list'))
-      body = { code: 0, result: { data: [] } }
     return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
   })
   try {
@@ -101,8 +99,6 @@ test('incremental crawl refetches a local post when listed content changed', asy
     }
     else if (url.pathname.endsWith('/post/detail'))
       body = { code: 0, result: { id: Number(url.searchParams.get('id')), title: 'title', content: 'new-body', media: ['/api/resource/image/new.jpg'], status: 0, isPrivate: 0 } }
-    else if (url.pathname.endsWith('/comment/list'))
-      body = { code: 0, result: { data: [] } }
     return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
   })
   try {
@@ -168,8 +164,6 @@ test('incremental crawl keeps a deleted id when its fields differ and skips the 
     }
     else if (url.pathname.endsWith('/post/detail'))
       body = { code: 0, result: { id, title: 'title', content: 'new-body', media: [], status: 0, isPrivate: 0 } }
-    else if (url.pathname.endsWith('/comment/list'))
-      body = { code: 0, result: { data: [] } }
     return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
   })
   try {
@@ -235,8 +229,6 @@ test('a failed list page does not hide the following page', async () => {
       body = { code: 0, result: { data: page === '1' ? [{ id: 1 }] : page === '3' ? [{ id: 3 }] : [] } }
     else if (url.pathname.endsWith('/post/detail'))
       body = { code: 0, result: { id: Number(url.searchParams.get('id')), title: 'title', content: 'body', status: 0, isPrivate: 0 } }
-    else if (url.pathname.endsWith('/comment/list'))
-      body = { code: 0, result: { data: [] } }
     return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
   })
   try {

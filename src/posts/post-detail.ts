@@ -60,13 +60,13 @@ export interface PostDetail {
   createTime: string
   /** 收藏数。收藏和取消收藏会在页面上加减。 */
   collectionCount: number
-  /** 评论数。评论列表另请求 comment/list。 */
+  /** 评论数。 */
   commentCount: number
   /** 当前 token 对应用户是否已收藏这篇帖子。 */
   isCollection: boolean
-  /** 当前 token 对应用户是否已关注作者。关注走 user/addFollow。 */
+  /** 当前 token 对应用户是否已关注作者。 */
   isFollow: boolean
-  /** 当前 token 对应用户是否已点赞。点赞走 post/addThumb，取消走 post/cancelThumb。 */
+  /** 当前 token 对应用户是否已点赞。 */
   isThumb: boolean
   /** 圈子信息。导航栏标题使用其中的 topicName。 */
   topicInfo: PostDetailTopic
@@ -98,7 +98,7 @@ export interface PostDetail {
   showType: string
   /**
    * 是否显示打赏入口，字符串而不是数字。
-   * "1" 时显示打赏，但 type 为 2 或 isAuthor 为真时不显示。打赏走 bill/reward。
+   * "1" 时显示打赏，但 type 为 2 或 isAuthor 为真时不显示。
    * 已见值都是 "0"。
    */
   rewardBtn: string
@@ -131,7 +131,7 @@ export interface PostDetail {
   contentColor: null
 }
 
-/** 帖子详情里的圈子。成员、管理员和置顶帖在这条响应里是 null，完整对象来自 topic/detail。 */
+/** 帖子详情里的圈子。成员、管理员和置顶帖在这条响应里是 null。 */
 export interface PostDetailTopic {
   /** 圈子 id，与帖子 topicId 相同。 */
   id: number
@@ -208,7 +208,7 @@ export interface PostDetailUser {
 
 /** type 为 4 时的投票。已缓存的帖子详情里 voteInfo 都是 null。 */
 export interface PostDetailVote {
-  /** 投票 id。提交时作为 post/vote/userVote 的 id。 */
+  /** 投票 id。 */
   id: number
   /** 投票标题。 */
   title: string

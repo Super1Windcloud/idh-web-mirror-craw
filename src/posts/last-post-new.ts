@@ -38,7 +38,7 @@ export interface LastPostNewItem {
    */
   type: number
   /**
-   * 是否为付费截断帖。0 直接打开详情；1 先请求 post/getVipPostInfo，详情改显示 brief。
+   * 是否为付费截断帖。0 直接打开详情；1 显示 brief 摘要。
    * 已见列表值都是 0。
    */
   cut: number
@@ -86,7 +86,7 @@ export interface LastPostNewItem {
   createTime: string
   /** 置顶到期时间。postTop 为 1 且 status 为 0 时显示「置頂到期時間」。格式同 createTime，未置顶时为 null。 */
   expirationTime: string | null
-  /** 定时发布时间，对应 post/setTimePub 的 upTime。未设定时为 null。 */
+  /** 定时发布时间。未设定时为 null。 */
   upTime: string | null
   /** 帖子图片地址。列表卡片在图文帖上展示第一张，详情页轮播整组。 */
   media: string[]

@@ -34,7 +34,6 @@ function mockSite(list = (page: number) => Response.json({ code: 0, result: { da
       case '/api/app/post/lastPostNew': return list(Number(url.searchParams.get('page')))
       case '/api/app/post/detail': return Response.json({ code: 0, result: post })
       case '/api/app/post/hotPost': return Response.json({ hotPost: [] })
-      case '/api/app/comment/list': return Response.json({ code: 0, result: { data: [] } })
       case '/picture.jpg': return new Response('image', { headers: { 'content-type': 'image/jpeg' } })
       default: return Response.json({ code: 0, result: [] })
     }
@@ -109,7 +108,7 @@ test.each([true, false])('post capture ignores legacy comment data (incremental=
   const fetch = mockSite()
   if (incremental) await crawlAndPublish([host], options)
   else await crawlSites([host], options)
-  expect(fetch.mock.calls.some(([url]) => /comment\/list|reply\.jpg/.test(String(url)))).toBe(false)
+  expect(fetch.mock.calls.some(([url]) => /comment\/|reply\.jpg/.test(String(url)))).toBe(false)
   expect(JSON.parse(await fs.readFile(path.join(site, 'posts.jsonl'), 'utf8'))).toEqual(post)
   await expect(fs.access(path.join(site, 'api', 'comments'))).rejects.toMatchObject({ code: 'ENOENT' })
 })

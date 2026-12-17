@@ -10,3 +10,4 @@ data-firecrawl
 .DS_Store
 authenticated_macos/
 .fast
+UNUSED-APIS.md
