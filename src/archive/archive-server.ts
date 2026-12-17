@@ -12,6 +12,11 @@ const RELOAD_SCRIPT = `<script>
 (function () {
   if (!window.EventSource) return
   var source = new EventSource('/archive/reload')
+  function syncFavorites() {
+    window.dispatchEvent(new Event('archive-favorites-changed'))
+  }
+  source.addEventListener('open', syncFavorites)
+  source.addEventListener('favorites', syncFavorites)
   source.addEventListener('reload', function () {
     window.dispatchEvent(new Event('archive-before-reload'))
     location.reload()
@@ -142,8 +147,8 @@ export async function startArchiveServer(root: string, port = 0): Promise<Runnin
   const clients = new Set<http.ServerResponse>()
   let reloadTimer: ReturnType<typeof setTimeout> | undefined
 
-  const publish = (): void => {
-    const payload = 'event: reload\ndata: index.html\n\n'
+  const publish = (event: 'reload' | 'favorites'): void => {
+    const payload = event === 'reload' ? 'event: reload\ndata: index.html\n\n' : 'event: favorites\ndata: changed\n\n'
     for (const client of clients)
       writeClient(client, payload)
   }
@@ -154,7 +159,7 @@ export async function startArchiveServer(root: string, port = 0): Promise<Runnin
     reloadTimer = setTimeout(() => {
       void fs.stat(indexPath).then((info) => {
         if (info.isFile() && info.size > 0)
-          publish()
+          publish('reload')
         else if (attempt < 8)
           scheduleReload(attempt + 1)
       }).catch(() => {
@@ -193,8 +198,10 @@ export async function startArchiveServer(root: string, port = 0): Promise<Runnin
           sendJson(response, 403, { error: 'Favorites require the local archive origin' })
           return
         }
-        const sendFavorites = (saved: Awaited<ReturnType<typeof readArchiveFavorites>>) =>
+        const sendFavorites = (saved: Awaited<ReturnType<typeof readArchiveFavorites>>) => {
           sendJson(response, 200, url.searchParams.has('times') ? saved : { keys: saved.keys })
+          if (request.method === 'POST') publish('favorites')
+        }
         if (request.method === 'GET') {
           sendFavorites(await readArchiveFavorites(archive))
           return
@@ -232,6 +239,7 @@ export async function startArchiveServer(root: string, port = 0): Promise<Runnin
           ? await updateArchiveFavorites(archive, 'remove', removed.map(source => deletedPostKey(source.site, source.id, source.contentKey))).catch(() => undefined)
           : undefined
         sendJson(response, 200, { removed, favoriteKeys: favorites?.keys, favoriteTimes: favorites?.times })
+        if (favorites) publish('favorites')
         return
       }
       if (request.method === 'GET' && url.pathname === '/archive/reload') {

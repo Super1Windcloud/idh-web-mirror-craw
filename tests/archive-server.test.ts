@@ -164,6 +164,31 @@ test.each(['favorites.json', 'favorites.jsonl'])('preserves unreadable %s when a
   }
 })
 
+test('favorite writes notify open pages without reloading or exposing source keys', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-favorites-events-'))
+  await fs.writeFile(path.join(root, 'index.html'), '<html></html>')
+  const server = await startArchiveServer(root)
+  try {
+    const page = await (await fetch(server.url)).text()
+    expect(page).toContain("source.addEventListener('favorites', syncFavorites)")
+    for (const action of ['add', 'remove', 'restore']) {
+      const stream = await fetch(server.url + '/archive/reload')
+      const event = readUntil(stream.body, 'event: favorites')
+      const row = { site: 'idh166.com', id: 7, favoritedAt: null }
+      const response = await fetch(server.url + '/archive/favorites', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(action === 'restore' ? { action, text: JSON.stringify(row) } : { action, keys: ['idh166.com#7'] }),
+      })
+      expect(response.status).toBe(200)
+      expect(await event).toBe('retry: 1000\n\nevent: favorites\ndata: changed\n\n')
+    }
+  }
+  finally {
+    await server.close()
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
 test('delete reports stale builder code and leaves the archive unchanged', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-server-stale-'))
   const indexPath = path.join(root, 'index.html')

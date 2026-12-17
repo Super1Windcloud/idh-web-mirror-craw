@@ -500,7 +500,11 @@
   const canSaveFavorites = location.protocol === 'http:' || location.protocol === 'https:'
   favoriteTransfer.textContent = canSaveFavorites ? '导入收藏' : '导出旧收藏'
   let favoriteTimes = new Map(canSaveFavorites ? [] : readLegacyFavoriteKeys().map(key => [key, null]))
+  let favoritesReady = !canSaveFavorites
+  let legacyFavoritesChecked = false
   let favoritesLoad = null
+  let favoritesPending = false
+  let favoritesRetry = null
   let savingFavorite = false
   let renderedStart = 0
   const cardGap = 15
@@ -554,7 +558,7 @@
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(action === 'restore' ? { action, text: data } : { action, keys: data }),
-    } : { cache: 'no-store' })
+    } : { cache: 'no-store', signal: window.AbortSignal?.timeout?.(15000) })
     if (!response.ok) throw new Error('Favorites request failed')
     const saved = await response.json()
     if (!Array.isArray(saved.keys)) throw new Error('Invalid favorites response')
@@ -568,23 +572,55 @@
 
   async function loadFavorites() {
     let saved = await requestFavorites()
-    const legacy = readLegacyFavoriteKeys()
+    const legacy = legacyFavoritesChecked ? [] : readLegacyFavoriteKeys()
     if (legacy.length) {
       saved = await requestFavorites('import', legacy)
       try { window.localStorage.removeItem(legacyFavoriteStorageKey) }
       catch { /* The server remembers completed imports. */ }
     }
+    legacyFavoritesChecked = true
+    // A write or a newer notification may have overtaken this snapshot.
+    if (favoritesPending || savingFavorite || deleting) return
+    if (favoritesRetry !== null) {
+      clearTimeout(favoritesRetry)
+      favoritesRetry = null
+      showFavoriteNote('')
+    }
+    if (favoritesReady && saved.size === favoriteTimes.size
+      && [...saved].every(([key, time]) => favoriteTimes.get(key) === time)) return
+    favoritesReady = true
     favoriteTimes = saved
-    showFavoriteNote('')
+    for (const post of shown) {
+      if (post.sources.some(source => saved.has(sourceKey(source))) === showingFavorites) continue
+      selected.delete(postKey(post))
+      collapsed.delete(postKey(post))
+    }
     refreshShown(false)
   }
 
   function ensureFavoritesLoaded() {
-    favoritesLoad ??= loadFavorites().catch(error => {
+    if (favoritesLoad || savingFavorite || deleting) return favoritesLoad
+    favoritesPending = false
+    favoritesLoad = loadFavorites().catch(() => {
+      showFavoriteNote('收藏同步失败，正在自动重试…')
+      clearTimeout(favoritesRetry)
+      favoritesRetry = setTimeout(syncFavorites, 3000)
+    }).finally(() => {
       favoritesLoad = null
-      throw error
+      if (favoritesPending) return ensureFavoritesLoaded()
     })
     return favoritesLoad
+  }
+
+  function syncFavorites() {
+    favoritesPending = true
+    return ensureFavoritesLoaded()
+  }
+
+  function setSavingFavorite(active) {
+    savingFavorite = active
+    if (active && favoritesLoad) favoritesPending = true
+    if (!active && favoritesPending) ensureFavoritesLoaded()
   }
 
   function exportLegacyFavorites() {
@@ -602,18 +638,17 @@
   }
 
   async function importFavorites(file) {
-    if (!file || savingFavorite) return
-    savingFavorite = true
+    if (!file || !favoritesReady || savingFavorite || deleting) return
+    setSavingFavorite(true)
     try {
       if (file.size > 1_000_000) throw new Error('File too large')
       const text = await file.text()
-      await ensureFavoritesLoaded()
       favoriteTimes = await requestFavorites('restore', text)
       showFavoriteNote('')
       refreshShown(false)
     }
     catch { showFavoriteNote('导入收藏失败，请检查 JSONL 或旧版 JSON 文件和本地归档服务。') }
-    finally { savingFavorite = false }
+    finally { setSavingFavorite(false) }
   }
 
   async function moveFavorite(post) {
@@ -621,12 +656,11 @@
       showFavoriteNote('请通过本地归档服务打开页面，将收藏保存到 favorites.jsonl。')
       return
     }
-    if (savingFavorite) return
-    savingFavorite = true
+    if (!favoritesReady || savingFavorite || deleting) return
+    setSavingFavorite(true)
     const index = shown.indexOf(post)
     const action = showingFavorites ? 'remove' : 'add'
     try {
-      await ensureFavoritesLoaded()
       favoriteTimes = await requestFavorites(action, post.sources.map(sourceKey))
       showFavoriteNote('')
     }
@@ -634,7 +668,7 @@
       showFavoriteNote('保存收藏失败，请检查本地归档服务后重试。')
       return
     }
-    finally { savingFavorite = false }
+    finally { setSavingFavorite(false) }
     const key = postKey(post)
     selected.delete(key)
     collapsed.delete(key)
@@ -1230,6 +1264,12 @@
   }
 
   function updateStatus() {
+    if (!favoritesReady) {
+      status.textContent = '正在加载收藏…'
+      empty.hidden = true
+      pageAll.disabled = true
+      return
+    }
     status.textContent = pack(shown.length) + ' 篇'
       + (shown.length === scopeSize ? '' : '，共 ' + pack(scopeSize) + ' 篇')
     empty.textContent = showingFavorites && !scopeSize ? '收藏夹还没有帖子。' : '没有符合条件的帖子。'
@@ -1462,7 +1502,7 @@
   })
 
   async function deletePosts(list) {
-    if (!list.length || deleting || !dialog.hidden) return
+    if (!list.length || deleting || savingFavorite || !dialog.hidden) return
     const message = list.length === 1 ? '删除这篇帖子及其数据源？' : '删除选中的 ' + pack(list.length) + ' 篇帖子及其数据源？'
     if (!await askDialog({ title: '确认删除', text: message, confirmLabel: '删除', cancelLabel: '取消' })) return
     const sources = []
@@ -1478,6 +1518,7 @@
       }
     }
     setBusy(true, list.length === 1 ? '正在删除…' : '正在删除 ' + pack(list.length) + ' 篇…')
+    if (favoritesLoad) favoritesPending = true
     let failed = false
     let failureText = ''
     try {
@@ -1537,6 +1578,7 @@
     }
     finally {
       setBusy(false)
+      if (favoritesPending) ensureFavoritesLoaded()
     }
     if (failed)
       await askDialog({ title: '没有删除', text: failureText || '数据源没有删除，帖子仍保留。请先运行 npm run server，再用它打开的页面删除。', confirmLabel: '知道了' })
@@ -1709,6 +1751,7 @@
   }
 
   function refreshShown(resetSelection) {
+    if (!favoritesReady) return updateStatus()
     const needle = search.value.trim().toLocaleLowerCase()
     const ranges = readRanges()
     const validRanges = rangeError.hidden
@@ -1897,7 +1940,16 @@
   setView(false)
   restoreFilters()
   refreshShown(true)
-  if (canSaveFavorites)
-    void ensureFavoritesLoaded().catch(() => showFavoriteNote('收藏加载失败，请检查本地归档服务。'))
+  if (canSaveFavorites) {
+    window.addEventListener('archive-favorites-changed', syncFavorites)
+    if (!window.EventSource) window.addEventListener('focus', syncFavorites)
+    window.addEventListener('pageshow', event => {
+      if (event.persisted) syncFavorites()
+    })
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) syncFavorites()
+    })
+    ensureFavoritesLoaded()
+  }
 </script>
 </html>
