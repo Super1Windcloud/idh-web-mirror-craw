@@ -338,6 +338,24 @@
           <option value="posted-asc">最早发布</option>
           <option value="saved-desc">最近收藏</option>
           <option value="saved-asc">最早收藏</option>
+          <optgroup label="年龄与家用">
+            <option value="age-asc">年龄从小到大</option>
+            <option value="age-desc">年龄从大到小</option>
+            <option value="household-asc">家用从低到高</option>
+            <option value="household-desc">家用从高到低</option>
+          </optgroup>
+          <optgroup label="身高、体重与罩杯">
+            <option value="height-asc">身高从低到高</option>
+            <option value="height-desc">身高从高到低</option>
+            <option value="weight-asc">体重从轻到重</option>
+            <option value="weight-desc">体重从重到轻</option>
+            <option value="cup-asc">罩杯从小到大</option>
+            <option value="cup-desc">罩杯从大到小</option>
+          </optgroup>
+          <optgroup label="时长">
+            <option value="duration-asc">时长从短到长</option>
+            <option value="duration-desc">时长从长到短</option>
+          </optgroup>
         </select>
         <button type="button" id="range-toggle" aria-controls="range-panel" aria-expanded="false" title="按 Esc 清空范围">范围筛选</button>
         <p class="status" id="status" role="status"></p>
@@ -414,7 +432,7 @@
     try {
       const value = localStorage.getItem('idh-archive-sort-' + view)
       if (Array.from(sortOrder.options).some(option => option.value === value)
-        && (view === 'favorites' || value.startsWith('posted-'))) sortChoices[view] = value
+        && (view === 'favorites' || !value.startsWith('saved-'))) sortChoices[view] = value
     }
     catch { /* Keep in-memory preferences when storage is disabled. */ }
   }
@@ -1678,6 +1696,18 @@
     updateStatus()
   }
 
+  function sortValue(item, kind, direction) {
+    if (kind === 'posted') return item.posted
+    if (kind === 'saved')
+      return Math.max(...item.sourceKeys.map(key => favoriteTimes.get(key) ?? -Infinity))
+    const values = postFilterValues(kind, item.post).map(value => {
+      if (kind === 'weight') return weightInKg(value)
+      if (kind === 'cup') return value.charCodeAt(0)
+      return Number.parseFloat(value)
+    })
+    return direction === 1 ? Math.min(...values) : Math.max(...values)
+  }
+
   function refreshShown(resetSelection) {
     const needle = search.value.trim().toLocaleLowerCase()
     const ranges = readRanges()
@@ -1696,14 +1726,11 @@
     favoritesView.textContent = favoriteCount ? '收藏夹（' + pack(favoriteCount) + '）' : '收藏夹'
     // Build alternatives before applying the exact value so users can switch between matches.
     renderFilterValues(items)
-    const byFavorite = sortOrder.value.startsWith('saved-')
-    const direction = sortOrder.value.endsWith('-asc') ? 1 : -1
+    const [kind, order] = sortOrder.value.split('-')
+    const direction = order === 'asc' ? 1 : -1
     const filtered = items.filter(({ post }) => matchesFilter(post)).map(item => {
-      // A merged post has one effective favorite time in either direction.
-      const time = byFavorite
-        ? Math.max(...item.sourceKeys.map(key => favoriteTimes.get(key) ?? -Infinity))
-        : item.posted
-      return { post: item.post, order: Number.isFinite(time) ? direction * time : Infinity }
+      const value = sortValue(item, kind, direction)
+      return { post: item.post, order: Number.isFinite(value) ? direction * value : Infinity }
     }).sort((a, b) => a.order - b.order).map(item => item.post)
     let unchanged = 0
     if (!resetSelection) {
