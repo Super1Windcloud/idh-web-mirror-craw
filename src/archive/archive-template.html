@@ -449,6 +449,7 @@
   }, { root: feed })
   let pendingImage = null
   let displayedFrame = null
+  let viewerPostKey = null
   let viewerFade = null
   let closingViewer = false
   let viewerFrames = []
@@ -1037,7 +1038,10 @@
       delete viewerStatus.dataset.loading
       showViewerImage(image)
       viewerCount.textContent = count
-      if (displayedFrame?.key !== frame.key) followViewerPost(frame.key)
+      if (viewerPostKey !== frame.key) {
+        followViewerPost(frame.key)
+        viewerPostKey = frame.key
+      }
       displayedFrame = frame
     }
     image.onerror = () => {
@@ -1093,6 +1097,7 @@
     }
     viewerFrames = frames
     viewerIndex = start
+    viewerPostKey = frames[start].key
     viewerWheel = 0
     renderViewer()
     viewer.hidden = false
@@ -1122,6 +1127,7 @@
     delete viewerStatus.dataset.loading
     viewerCount.textContent = ''
     displayedFrame = null
+    viewerPostKey = null
     closingViewer = false
     delete document.body.dataset.viewer
     syncPageLock()
