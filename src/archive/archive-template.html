@@ -1552,7 +1552,7 @@
     dialog.hidden = false
     document.body.dataset.dialog = 'true'
     syncPageLock()
-    ;(options.cancelLabel ? dialogCancel : dialogOk).focus()
+    dialogOk.focus()
     return new Promise((resolve) => {
       dialogResolver = (accepted) => {
         dialogResolver = null
@@ -1575,6 +1575,9 @@
   }
 
   dialogCancel.addEventListener('click', () => closeDialog(false))
+  dialogOk.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && (event.repeat || event.isComposing)) event.preventDefault()
+  })
   dialogOk.addEventListener('click', () => closeDialog(true))
   dialog.addEventListener('click', (event) => {
     if (event.target === dialog && dialogDetails.hidden)
