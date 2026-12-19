@@ -119,7 +119,8 @@
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 15px;
   }
-  article { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; min-width: 0; }
+  article { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; min-width: 0; cursor: pointer; }
+  article :is(p, h2, span.tag) { cursor: text; }
   button.shot {
     display: block;
     width: 100%;
@@ -1344,6 +1345,24 @@
     updateStatus()
   }
 
+  function selectFromCard(event) {
+    const target = event.target
+    if (target !== event.currentTarget && event.currentTarget.matches('article')) return
+    if (event.defaultPrevented || target.closest('button, a, input, label, .tag')) return
+    const card = target.closest('article')
+    if (!card || window.getSelection()?.isCollapsed === false) return
+    // A short line can leave clickable space to the right of the text.
+    if (target.matches('p, h2')) {
+      const range = document.createRange()
+      range.selectNodeContents(target)
+      for (const rect of range.getClientRects()) {
+        if (event.clientX >= rect.left && event.clientX <= rect.right
+          && event.clientY >= rect.top && event.clientY <= rect.bottom) return
+      }
+    }
+    card.querySelector('.pick').click()
+  }
+
   function postCard(post) {
     const key = postKey(post)
     const article = element('article')
@@ -1353,6 +1372,9 @@
     const images = post.images.filter(image => image.path)
     if (images.length) article.append(imageButton(post, images, 0, 'hero'))
     const body = element('div', '', 'entry')
+    // Give touch browsers a direct hit target beside the image button.
+    body.addEventListener('click', selectFromCard)
+    article.addEventListener('click', selectFromCard)
     const bar = element('div', '', 'card-bar')
     const choice = element('label', '', 'choice')
     const pick = document.createElement('input')
