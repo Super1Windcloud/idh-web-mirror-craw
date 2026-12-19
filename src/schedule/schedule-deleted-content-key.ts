@@ -8,7 +8,7 @@ import { auditAndPruneDeletedRecords } from '../posts/deleted-content-key.ts'
 import { cleanupArchiveUnlocked } from '../archive/cleanup-deleted.ts'
 import { crawlWorkDir } from '../crawler/staged-files.ts'
 import { openScheduleLog } from './schedule-log.ts'
-import { formatShanghai, parseScheduleArgs, taskBoundary, twiceDailyRuns, type DailyClock } from './schedule-crawl.ts'
+import { formatShanghai, parseScheduleArgs, taskBoundary, eightHourlyRuns, type DailyClock } from './schedule-crawl.ts'
 import { registerDailyTask, removeDailyTask, showDailyTask } from './windows-daily-task.ts'
 
 export const DELETED_CONTENT_KEY_TASK = 'idh-deleted-content-key'
@@ -19,10 +19,10 @@ function projectRoot(): string {
 
 async function installTask(clock: DailyClock): Promise<void> {
   const root = projectRoot()
-  const starts = twiceDailyRuns(new Date(), clock)
+  const starts = eightHourlyRuns(new Date(), clock)
   const next = await registerDailyTask({
     taskName: DELETED_CONTENT_KEY_TASK,
-    description: '每隔 12 小时核对删除记录和图片引用，清理孤立图片与失效清单',
+    description: '每隔 8 小时核对删除记录和图片引用，清理孤立图片与失效清单',
     root,
     entryScript: path.join(root, 'src', 'schedule-deleted-content-key.ts'),
     boundaries: starts.map(taskBoundary),
@@ -30,7 +30,7 @@ async function installTask(clock: DailyClock): Promise<void> {
     multipleInstances: 'Queue',
   })
   console.log(`已登记计划任务 ${DELETED_CONTENT_KEY_TASK}`)
-  console.log(`每隔 12 小时执行，前两次为 ${starts.map(formatShanghai).join('、')}（北京时间）`)
+  console.log(`每隔 8 小时执行，前三次为 ${starts.map(formatShanghai).join('、')}（北京时间）`)
   console.log(`计划任务下次运行: ${next}`)
   console.log('核对归档删除记录，移除无 contentKey 的旧记录，修复合并索引中的已删除版本，清理匹配副本、孤立图片和失效媒体清单行。')
   console.log('日志写入 data/schedule-deleted-content-key.log，超过 1 MiB 时从头覆盖')
@@ -81,7 +81,7 @@ async function runPrune(): Promise<number> {
 export async function main(): Promise<void> {
   const options = parseScheduleArgs(process.argv.slice(2))
   if (options.help) {
-    console.log('Usage: npm run schedule-deleted-content-key -- [--run] [--show] [--remove] [--hour 9] [--minute 0]')
+    console.log('Usage: npm run schedule-deleted-content-key -- [--run] [--show] [--remove] [--hour 0] [--minute 0]')
     return
   }
   if (options.remove) {

@@ -7,7 +7,8 @@ import { openScheduleLog, type ScheduleLog } from './schedule-log.ts'
 import { registerDailyTask, removeDailyTask, showDailyTask } from './windows-daily-task.ts'
 
 export const CRAWL_TASK_NAME = 'idh-crawl-incremental'
-export const SCHEDULE_TOKEN_LEAD_MINUTES = 12 * 60
+const INTERVAL_HOURS = 8
+export const SCHEDULE_TOKEN_LEAD_MINUTES = INTERVAL_HOURS * 60
 const TIME_ZONE = 'Asia/Shanghai'
 
 export interface DailyClock {
@@ -76,10 +77,10 @@ export function nextDailyRun(now: Date, clock: DailyClock, timeZone = TIME_ZONE)
   return firstDailyRun(now, clock, timeZone)
 }
 
-export function twiceDailyRuns(now: Date, clock: DailyClock): [Date, Date] {
-  const first = nextDailyRun(now, clock)
-  const second = nextDailyRun(now, { hour: (clock.hour + 12) % 24, minute: clock.minute })
-  return first.getTime() < second.getTime() ? [first, second] : [second, first]
+export function eightHourlyRuns(now: Date, clock: DailyClock): Date[] {
+  return Array.from({ length: 24 / INTERVAL_HOURS }, (_, index) =>
+    nextDailyRun(now, { hour: (clock.hour + index * INTERVAL_HOURS) % 24, minute: clock.minute }))
+    .sort((a, b) => a.getTime() - b.getTime())
 }
 
 export function formatShanghai(date: Date): string {
@@ -129,7 +130,7 @@ export function parseScheduleArgs(argv: string[]): { run: boolean, remove: boole
   let show = false
   let help = false
   let parallelSites = false
-  let hour = 9
+  let hour = 0
   let minute = 0
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index]
@@ -164,19 +165,19 @@ export function parseScheduleArgs(argv: string[]): { run: boolean, remove: boole
 
 async function installTask(clock: DailyClock): Promise<void> {
   const root = projectRoot()
-  const starts = twiceDailyRuns(new Date(), clock)
+  const starts = eightHourlyRuns(new Date(), clock)
   const next = await registerDailyTask({
     taskName: CRAWL_TASK_NAME,
-    description: '每隔 12 小时执行增量归档，并按话题覆盖情况减少重复分页',
+    description: '每隔 8 小时执行增量归档，并按话题覆盖情况减少重复分页',
     root,
     entryScript: path.join(root, 'src', 'schedule-crawl.ts'),
     boundaries: starts.map(taskBoundary),
     executionHours: 12,
   })
   console.log(`已登记计划任务 ${CRAWL_TASK_NAME}`)
-  console.log(`每隔 12 小时执行，前两次为 ${starts.map(formatShanghai).join('、')}（北京时间）`)
+  console.log(`每隔 8 小时执行，前三次为 ${starts.map(formatShanghai).join('、')}（北京时间）`)
   console.log(`计划任务下次运行: ${next}`)
-  console.log('每次运行先检查 token。缺失、被拒绝或 12 小时内到期时，按 just login 重新登录并写回 .env，再执行增量归档。')
+  console.log('每次运行先检查 token。缺失、被拒绝或 8 小时内到期时，按 just login 重新登录并写回 .env，再执行增量归档。')
   console.log('日志写入 data/schedule-crawl.log，超过 1 MiB 时从头覆盖')
   console.log('用户未登录时任务不会启动。错过触发时刻后，下次登录会补跑。')
 }
@@ -309,7 +310,7 @@ async function runCrawl(parallelSites: boolean): Promise<number> {
 export async function main(): Promise<void> {
   const options = parseScheduleArgs(process.argv.slice(2))
   if (options.help) {
-    console.log('Usage: npm run schedule-crawl -- [--run [--parallel-sites]] [--show] [--remove] [--hour 9] [--minute 0]')
+    console.log('Usage: npm run schedule-crawl -- [--run [--parallel-sites]] [--show] [--remove] [--hour 0] [--minute 0]')
     return
   }
   if (options.remove) {
