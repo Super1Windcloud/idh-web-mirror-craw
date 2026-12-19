@@ -368,6 +368,7 @@
       </div>
       <div class="bulk">
         <label class="choice" for="page-all" title="快捷键 Ctrl+A"><input type="checkbox" id="page-all" aria-keyshortcuts="Control+A">全选筛选结果</label>
+        <label class="choice" hidden><input type="checkbox" id="hide-friends">隐藏已添加好友</label>
         <button type="button" id="favorite-transfer" hidden></button>
         <input type="file" id="favorite-file" accept=".jsonl,.json,application/json,application/x-ndjson" hidden>
         <button type="button" id="clear-selected" hidden disabled>取消选择</button>
@@ -458,6 +459,10 @@
   const favoritesView = document.querySelector('#favorites-view')
   const favoriteNote = document.querySelector('#favorite-note')
   const favoriteTransfer = document.querySelector('#favorite-transfer')
+  const hideFriends = document.querySelector('#hide-friends')
+  const hideFriendsKey = 'idh-archive-hide-friends'
+  try { hideFriends.checked = localStorage.getItem(hideFriendsKey) === 'true' }
+  catch { /* Storage may be unavailable. */ }
   const favoriteFile = document.querySelector('#favorite-file')
   const status = document.querySelector('#status')
   const feed = document.querySelector('#feed')
@@ -602,6 +607,7 @@
     try {
       favoritesByKey = await requestFavorites(action, post.sources.map(sourceKey))
       showFavoriteNote('')
+      if (showingFavorites && hideFriends.checked) refreshShown(false)
     }
     catch {
       showFavoriteNote('保存好友状态失败，请检查本地归档服务后重试。')
@@ -629,12 +635,13 @@
       favoritesRetry = null
       showFavoriteNote('')
     }
-    const sameOrder = favoritesReady && saved.size === favoritesByKey.size
-      && [...saved].every(([key, row]) => favoritesByKey.get(key)?.time === row.time)
+    const sameResults = favoritesReady && saved.size === favoritesByKey.size
+      && [...saved].every(([key, row]) => favoritesByKey.get(key)?.time === row.time
+        && (!showingFavorites || !hideFriends.checked || favoritesByKey.get(key)?.friend === row.friend))
     favoritesReady = true
     favoritesByKey = saved
     syncFriendChecks()
-    if (sameOrder) return
+    if (sameResults) return
     for (const post of shown) {
       if (post.sources.some(source => saved.has(sourceKey(source))) === showingFavorites) continue
       selected.delete(postKey(post))
@@ -728,6 +735,7 @@
 
   function setView(favorites) {
     showingFavorites = favorites
+    hideFriends.parentElement.hidden = !favorites || !canSaveFavorites
     for (const option of sortOrder.options) {
       option.hidden = option.disabled = !favorites && option.value.startsWith('saved-')
     }
@@ -1890,6 +1898,10 @@
       if (favorite) favoriteCount++
       if (favorite !== showingFavorites) continue
       scopeSize++
+      if (showingFavorites && hideFriends.checked && hasFriend(item.post)) {
+        selected.delete(postKey(item.post))
+        continue
+      }
       if (!validRanges || (needle && !item.text.includes(needle))) continue
       if (ranges.every(range => matchesRange(item.post, range))) items.push(item)
     }
@@ -1982,6 +1994,12 @@
     refreshShown(false)
   })
   favoritesView.addEventListener('click', () => switchView(true))
+  hideFriends.addEventListener('change', () => {
+    try { localStorage.setItem(hideFriendsKey, String(hideFriends.checked)) }
+    catch { /* The choice still applies until reload. */ }
+    feed.scrollTop = 0
+    refreshShown(false)
+  })
   favoriteTransfer.addEventListener('click', () => {
     if (canSaveFavorites) favoriteFile.click()
     else exportLegacyFavorites()
