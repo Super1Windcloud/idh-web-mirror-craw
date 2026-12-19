@@ -258,7 +258,8 @@ export async function startArchiveServer(root: string, port = 0): Promise<Runnin
           sendFavorites(await restoreArchiveFavorites(archive, body.text))
           return
         }
-        if ((body?.action !== 'add' && body?.action !== 'remove' && body?.action !== 'import') || !isFavoriteKeyList(body.keys)) {
+        if ((body?.action !== 'add' && body?.action !== 'remove' && body?.action !== 'import'
+          && body?.action !== 'markFriend' && body?.action !== 'unmarkFriend') || !isFavoriteKeyList(body.keys)) {
           sendJson(response, 400, { error: 'Invalid favorites update' })
           return
         }
@@ -287,7 +288,7 @@ export async function startArchiveServer(root: string, port = 0): Promise<Runnin
             favoriteError = { message, logged }
           }
         }
-        sendJson(response, 200, { removed, favoriteKeys: favorites?.keys, favoriteTimes: favorites?.times, favoriteError })
+        sendJson(response, 200, { removed, favoriteKeys: favorites?.keys, favoriteTimes: favorites?.times, friendKeys: favorites?.friendKeys, favoriteError })
         if (favorites) publish('favorites')
         return
       }

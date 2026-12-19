@@ -15,10 +15,11 @@ interface Favorite {
   id: number | string
   contentKey?: string
   favoritedAt: string | null
+  friendAdded?: boolean
 }
 
 type Favorites = Map<string, Favorite>
-export type FavoriteAction = 'add' | 'remove' | 'import'
+export type FavoriteAction = 'add' | 'remove' | 'import' | 'markFriend' | 'unmarkFriend'
 
 function validKey(key: unknown): key is string {
   return typeof key === 'string' && key.length <= 255 && SOURCE_KEY.test(key)
@@ -44,10 +45,15 @@ function parseRows(text: string): Favorites {
     if (!row || typeof row.site !== 'string' || !/^[a-z0-9.-]+$/i.test(row.site)
       || !(Number.isSafeInteger(row.id) || (typeof row.id === 'string' && /^\d+$/.test(row.id)))
       || (row.contentKey !== undefined && (typeof row.contentKey !== 'string' || !/^[0-9a-f]{16}$/i.test(row.contentKey)))
+      || (row.friendAdded !== undefined && typeof row.friendAdded !== 'boolean')
       || (row.favoritedAt !== null && typeof row.favoritedAt !== 'string'))
       throw new Error('Invalid favorites.jsonl record')
     const key = row.site + '#' + row.id + (row.contentKey ? '#' + row.contentKey : '')
-    if (!rows.has(key)) rows.set(key, fromKey(key, row.favoritedAt))
+    if (!rows.has(key)) {
+      const favorite = fromKey(key, row.favoritedAt)
+      if (row.friendAdded) favorite.friendAdded = true
+      rows.set(key, favorite)
+    }
   }
   return rows
 }
@@ -100,6 +106,7 @@ async function loadOrMigrate(root: string): Promise<Favorites> {
 interface FavoriteSnapshot {
   keys: string[]
   times: (number | null)[]
+  friendKeys: string[]
 }
 
 function newestFirst(rows: Favorites): FavoriteSnapshot {
@@ -107,7 +114,11 @@ function newestFirst(rows: Favorites): FavoriteSnapshot {
     const time = row.favoritedAt ? Date.parse(row.favoritedAt) : NaN
     return { key, time: Number.isFinite(time) ? time : -Infinity }
   }).sort((a, b) => b.time - a.time)
-  return { keys: sorted.map(row => row.key), times: sorted.map(row => Number.isFinite(row.time) ? row.time : null) }
+  return {
+    keys: sorted.map(row => row.key),
+    times: sorted.map(row => Number.isFinite(row.time) ? row.time : null),
+    friendKeys: sorted.filter(({ key }) => rows.get(key)?.friendAdded).map(row => row.key),
+  }
 }
 
 export async function readArchiveFavorites(root: string): Promise<FavoriteSnapshot> {
@@ -137,6 +148,7 @@ async function applyFavorites(root: string, action: FavoriteAction, incoming: Fa
   return withArchiveLock(root, async () => {
     const rows = await loadOrMigrate(root)
     const size = rows.size
+    let friendChanged = false
     const importsFile = path.join(root, IMPORTS_FILE)
     let imports: Set<string> | undefined
     if (action === 'import') {
@@ -148,9 +160,17 @@ async function applyFavorites(root: string, action: FavoriteAction, incoming: Fa
     }
     for (const [key, row] of incoming) {
       if (action === 'remove') rows.delete(key)
+      else if (action === 'markFriend' || action === 'unmarkFriend') {
+        const current = rows.get(key)
+        const checked = action === 'markFriend'
+        if (!current || Boolean(current.friendAdded) === checked) continue
+        if (checked) current.friendAdded = true
+        else delete current.friendAdded
+        friendChanged = true
+      }
       else if (!rows.has(key)) rows.set(key, row)
     }
-    if (rows.size !== size) await saveRows(root, rows)
+    if (friendChanged || rows.size !== size) await saveRows(root, rows)
     if (imports) await writeAtomic(importsFile, JSON.stringify([...imports]) + '\n')
     return newestFirst(rows)
   }, 20_000)

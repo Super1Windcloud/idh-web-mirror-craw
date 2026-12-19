@@ -104,6 +104,7 @@
   .card-actions { justify-content: end; }
   .card-actions button { min-height: 34px; padding: 4px 10px; white-space: nowrap; }
   .card-actions .favorite { color: var(--accent); }
+  .card-actions .choice { min-height: 34px; white-space: nowrap; cursor: pointer; }
   article[data-selected="true"] { box-shadow: inset 0 0 0 2px var(--accent); }
   .status { flex: none; color: var(--muted); margin: 0; font-size: .88rem; }
   .feed { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; overflow-anchor: none; padding-bottom: 32px; }
@@ -507,7 +508,7 @@
   const favoritesEndpoint = '/archive/favorites?times'
   const canSaveFavorites = location.protocol === 'http:' || location.protocol === 'https:'
   favoriteTransfer.textContent = canSaveFavorites ? '导入收藏' : '导出旧收藏'
-  let favoriteTimes = new Map(canSaveFavorites ? [] : readLegacyFavoriteKeys().map(key => [key, null]))
+  let favoritesByKey = favoriteMap(canSaveFavorites ? [] : readLegacyFavoriteKeys())
   let favoritesReady = !canSaveFavorites
   let legacyFavoritesChecked = false
   let favoritesLoad = null
@@ -570,12 +571,45 @@
     if (!response.ok) throw new Error('Favorites request failed')
     const saved = await response.json()
     if (!Array.isArray(saved.keys)) throw new Error('Invalid favorites response')
-    return favoriteMap(saved.keys, saved.times)
+    return favoriteMap(saved.keys, saved.times, saved.friendKeys)
   }
 
-  function favoriteMap(keys, times) {
+  function favoriteMap(keys, times, friendKeys = []) {
+    const friends = new Set(friendKeys)
     // Older servers only provide keys in newest-first order.
-    return new Map(keys.map((key, index) => [key, times ? times[index] : -index]))
+    return new Map(keys.map((key, index) => [key, { time: times ? times[index] : -index, friend: friends.has(key) }]))
+  }
+
+  function hasFriend(post) {
+    return post.sources.some(source => favoritesByKey.get(sourceKey(source))?.friend)
+  }
+
+  function syncFriendChecks() {
+    for (const card of cardWindow.children) {
+      const input = card.querySelector('.friend-added')
+      if (input) input.checked = hasFriend(cardPosts.get(card))
+    }
+  }
+
+  async function toggleFriend(post, input) {
+    if (savingFavorite || deleting) {
+      input.checked = hasFriend(post)
+      return
+    }
+    const action = input.checked ? 'markFriend' : 'unmarkFriend'
+    setSavingFavorite(true)
+    try {
+      favoritesByKey = await requestFavorites(action, post.sources.map(sourceKey))
+      showFavoriteNote('')
+    }
+    catch {
+      showFavoriteNote('保存好友状态失败，请检查本地归档服务后重试。')
+      syncFavorites()
+    }
+    finally {
+      setSavingFavorite(false)
+      syncFriendChecks()
+    }
   }
 
   async function loadFavorites() {
@@ -594,10 +628,12 @@
       favoritesRetry = null
       showFavoriteNote('')
     }
-    if (favoritesReady && saved.size === favoriteTimes.size
-      && [...saved].every(([key, time]) => favoriteTimes.get(key) === time)) return
+    const sameOrder = favoritesReady && saved.size === favoritesByKey.size
+      && [...saved].every(([key, row]) => favoritesByKey.get(key)?.time === row.time)
     favoritesReady = true
-    favoriteTimes = saved
+    favoritesByKey = saved
+    syncFriendChecks()
+    if (sameOrder) return
     for (const post of shown) {
       if (post.sources.some(source => saved.has(sourceKey(source))) === showingFavorites) continue
       selected.delete(postKey(post))
@@ -632,7 +668,7 @@
   }
 
   function exportLegacyFavorites() {
-    const lines = [...favoriteTimes.keys()].map(key => {
+    const lines = [...favoritesByKey.keys()].map(key => {
       const [site, rawId, contentKey] = key.split('#')
       const id = Number.isSafeInteger(Number(rawId)) ? Number(rawId) : rawId
       return JSON.stringify({ site, id, contentKey, favoritedAt: null }) + '\n'
@@ -651,7 +687,8 @@
     try {
       if (file.size > 1_000_000) throw new Error('File too large')
       const text = await file.text()
-      favoriteTimes = await requestFavorites('restore', text)
+      favoritesByKey = await requestFavorites('restore', text)
+      syncFriendChecks()
       showFavoriteNote('')
       refreshShown(false)
     }
@@ -669,7 +706,7 @@
     const index = shown.indexOf(post)
     const action = showingFavorites ? 'remove' : 'add'
     try {
-      favoriteTimes = await requestFavorites(action, post.sources.map(sourceKey))
+      favoritesByKey = await requestFavorites(action, post.sources.map(sourceKey))
       showFavoriteNote('')
     }
     catch {
@@ -1282,7 +1319,7 @@
       + (shown.length === scopeSize ? '' : '，共 ' + pack(scopeSize) + ' 篇')
     empty.textContent = showingFavorites && !scopeSize ? '收藏夹还没有帖子。' : '没有符合条件的帖子。'
     empty.hidden = shown.length !== 0
-    favoriteTransfer.hidden = !showingFavorites || (!canSaveFavorites && !favoriteTimes.size)
+    favoriteTransfer.hidden = !showingFavorites || (!canSaveFavorites && !favoritesByKey.size)
     more.hidden = true
     updateBulk()
   }
@@ -1316,6 +1353,16 @@
     pick.setAttribute('aria-label', '选择这篇帖子')
     choice.append(pick, document.createTextNode('选择'))
     const actions = element('div', '', 'card-actions')
+    if (showingFavorites && canSaveFavorites) {
+      const label = element('label', '', 'choice')
+      const friend = document.createElement('input')
+      friend.type = 'checkbox'
+      friend.className = 'friend-added'
+      friend.checked = hasFriend(post)
+      friend.addEventListener('change', () => toggleFriend(post, friend))
+      label.append(friend, document.createTextNode('已添加好友'))
+      actions.append(label)
+    }
     const favorite = element('button', showingFavorites ? '取消收藏' : '收藏', 'favorite')
     favorite.type = 'button'
     favorite.addEventListener('click', () => moveFavorite(post))
@@ -1611,8 +1658,8 @@
         searchable = searchable.filter(item => !drop.has(postKey(item.post)))
         for (const post of gone)
           selected.delete(postKey(post))
-        if (Array.isArray(payload?.favoriteKeys)) favoriteTimes = favoriteMap(payload.favoriteKeys, payload.favoriteTimes)
-        else for (const key of removed) favoriteTimes.delete(key)
+        if (Array.isArray(payload?.favoriteKeys)) favoritesByKey = favoriteMap(payload.favoriteKeys, payload.favoriteTimes, payload.friendKeys)
+        else for (const key of removed) favoritesByKey.delete(key)
         refreshShown(false)
       }
       if (kept) throw new Error('已确认删除 ' + gone.length + ' 篇，共请求删除 ' + list.length + ' 篇。')
@@ -1808,7 +1855,7 @@
   function sortValue(item, kind, direction) {
     if (kind === 'posted') return item.posted
     if (kind === 'saved')
-      return Math.max(...item.sourceKeys.map(key => favoriteTimes.get(key) ?? -Infinity))
+      return Math.max(...item.sourceKeys.map(key => favoritesByKey.get(key)?.time ?? -Infinity))
     const values = postFilterValues(kind, item.post).map(value => {
       if (kind === 'weight') return weightInKg(value)
       if (kind === 'cup') return value.charCodeAt(0)
@@ -1826,7 +1873,7 @@
     let favoriteCount = 0
     scopeSize = 0
     for (const item of searchable) {
-      const favorite = item.sourceKeys.some(key => favoriteTimes.has(key))
+      const favorite = item.sourceKeys.some(key => favoritesByKey.has(key))
       if (favorite) favoriteCount++
       if (favorite !== showingFavorites) continue
       scopeSize++

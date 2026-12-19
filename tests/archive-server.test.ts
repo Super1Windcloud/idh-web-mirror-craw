@@ -74,6 +74,33 @@ test('favorites persist across server restarts and merge simultaneous edits', as
   }
 })
 
+test('friend marks persist per favorite version without changing order or reviving removed keys', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-friend-'))
+  await fs.writeFile(path.join(root, 'index.html'), '<html></html>')
+  const server = await startArchiveServer(root)
+  const url = server.url + '/archive/favorites?times'
+  const update = async (body: object) => (await fetch(url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  })).json()
+  const keys = ['idh166.com#7#1111111111111111', 'idh166.com#7#2222222222222222']
+  try {
+    const before = await update({ action: 'add', keys })
+    const marked = { ...before, friendKeys: [keys[0]] }
+    expect(await update({ action: 'markFriend', keys: [keys[0], 'yq141.com#8'] })).toEqual(marked)
+    expect(await (await fetch(url)).json()).toEqual(marked)
+    const text = await fs.readFile(path.join(root, 'favorites.jsonl'), 'utf8')
+    expect(JSON.parse(text.split('\n')[0]!).friendAdded).toBe(true)
+    expect(await update({ action: 'unmarkFriend', keys })).toEqual(before)
+    await update({ action: 'remove', keys })
+    expect(await update({ action: 'markFriend', keys })).toEqual({ keys: [], times: [], friendKeys: [] })
+    expect(await update({ action: 'restore', text })).toEqual(marked)
+  }
+  finally {
+    await server.close()
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
 test('favorites return newest first across restore, reload and removal without rewriting file order', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-favorites-order-'))
   await fs.writeFile(path.join(root, 'index.html'), '<html></html>')
@@ -89,7 +116,7 @@ test('favorites return newest first across restore, reload and removal without r
     expect(await update({ action: 'restore', text })).toEqual({ keys })
     expect(await (await fetch(url)).json()).toEqual({ keys })
     expect(await (await fetch(url + '?times')).json()).toEqual({
-      keys, times: [Date.parse(times[2]!), Date.parse(times[1]!), null, null],
+      keys, times: [Date.parse(times[2]!), Date.parse(times[1]!), null, null], friendKeys: [],
     })
     expect(await fs.readFile(path.join(root, 'favorites.jsonl'), 'utf8')).toBe(text)
     expect(await update({ action: 'remove', keys: [keys[1]] })).toEqual({ keys: [keys[0], ...keys.slice(2)] })
