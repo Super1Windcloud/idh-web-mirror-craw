@@ -748,9 +748,6 @@
   function switchView(favorites) {
     if (showingFavorites === favorites) return
     setView(favorites)
-    search.value = ''
-    filterKind.value = ''
-    clearRanges()
     refreshShown(true)
   }
 
