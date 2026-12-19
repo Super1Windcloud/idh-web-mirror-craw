@@ -1,5 +1,6 @@
 import { crawlDestination, pinArchiveRoot } from '../incremental/incremental.ts'
 import { createReadStream, watch, type FSWatcher } from 'node:fs'
+import { createHash } from 'node:crypto'
 import http from 'node:http'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -20,8 +21,10 @@ const RELOAD_SCRIPT = `<script>
   }
   source.addEventListener('open', syncFavorites)
   source.addEventListener('favorites', syncFavorites)
-  source.addEventListener('reload', function () {
-    if (window.dispatchEvent(new Event('archive-before-reload', { cancelable: true })))
+  source.addEventListener('reload', function (event) {
+    var parts = event.data.split(':')
+    var detail = parts[0] === '__TEMPLATE_HASH__' ? parts[1] : null
+    if (window.dispatchEvent(new CustomEvent('archive-before-reload', { cancelable: true, detail: detail })))
       location.reload()
   })
 })()
@@ -93,13 +96,22 @@ function isIndexPage(root: string, file: string): boolean {
   return path.resolve(file).toLowerCase() === path.join(root, 'index.html').toLowerCase()
 }
 
+function pageRevision(html: string) {
+  const match = /<script type="application\/json" id="post-data">([\s\S]*?)<\/script>/.exec(html)
+  if (!match) return 'index.html'
+  const template = html.slice(0, match.index) + html.slice(match.index + match[0].length)
+  const hash = (text: string) => createHash('sha256').update(text).digest('hex')
+  return hash(template) + ':' + hash(match[1]!)
+}
+
 function withReload(html: string): string {
   if (html.includes('/archive/reload'))
     return html
   const closing = html.lastIndexOf('</html>')
+  const script = RELOAD_SCRIPT.replace('__TEMPLATE_HASH__', pageRevision(html).split(':')[0]!)
   if (closing === -1)
-    return html + RELOAD_SCRIPT
-  return `${html.slice(0, closing)}${RELOAD_SCRIPT}${html.slice(closing)}`
+    return html + script
+  return `${html.slice(0, closing)}${script}${html.slice(closing)}`
 }
 
 function eventName(filename: string | Buffer | null): string {
@@ -169,8 +181,8 @@ export async function startArchiveServer(root: string, port = 0): Promise<Runnin
   const clients = new Set<http.ServerResponse>()
   let reloadTimer: ReturnType<typeof setTimeout> | undefined
 
-  const publish = (event: 'reload' | 'favorites'): void => {
-    const payload = event === 'reload' ? 'event: reload\ndata: index.html\n\n' : 'event: favorites\ndata: changed\n\n'
+  const publish = (event: 'reload' | 'favorites', revision = 'index.html'): void => {
+    const payload = event === 'reload' ? `event: reload\ndata: ${revision}\n\n` : 'event: favorites\ndata: changed\n\n'
     for (const client of clients)
       writeClient(client, payload)
   }
@@ -179,9 +191,9 @@ export async function startArchiveServer(root: string, port = 0): Promise<Runnin
   const scheduleReload = (attempt = 0): void => {
     clearTimeout(reloadTimer)
     reloadTimer = setTimeout(() => {
-      void fs.stat(indexPath).then((info) => {
-        if (info.isFile() && info.size > 0)
-          publish('reload')
+      void fs.readFile(indexPath, 'utf8').then((html) => {
+        if (html)
+          publish('reload', pageRevision(html))
         else if (attempt < 8)
           scheduleReload(attempt + 1)
       }).catch(() => {

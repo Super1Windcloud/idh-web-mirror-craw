@@ -500,6 +500,7 @@
   let viewerWheel = 0
   let deleting = false
   let reloadPending = false
+  let deletedPageHash = null
   let searchable = []
   let shown = []
   let scopeSize = 0
@@ -1596,9 +1597,20 @@
 
   function resumeReload() {
     if (!reloadPending) return
+    const detail = reloadPending
     reloadPending = false
-    if (window.dispatchEvent(new Event('archive-before-reload', { cancelable: true })))
+    if (window.dispatchEvent(new CustomEvent('archive-before-reload', { cancelable: true, detail })))
       location.reload()
+  }
+
+  async function currentPostHash() {
+    // Match the serialized post-data block written by finishDeletion.
+    try {
+      const data = JSON.stringify(archivePosts).replaceAll('<', '\\u003c')
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(data))
+      return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+    }
+    catch { return null }
   }
 
   async function deletePosts(list) {
@@ -1661,6 +1673,7 @@
         if (Array.isArray(payload?.favoriteKeys)) favoritesByKey = favoriteMap(payload.favoriteKeys, payload.favoriteTimes, payload.friendKeys)
         else for (const key of removed) favoritesByKey.delete(key)
         refreshShown(false)
+        deletedPageHash = await currentPostHash()
       }
       if (kept) throw new Error('已确认删除 ' + gone.length + ' 篇，共请求删除 ' + list.length + ' 篇。')
       if (payload.favoriteError) {
@@ -1921,7 +1934,11 @@
   window.addEventListener('archive-before-reload', event => {
     if (deleting || (!dialogDetails.hidden && !dialog.hidden)) {
       event.preventDefault()
-      reloadPending = true
+      if (reloadPending !== true) reloadPending = event.detail || true
+      return
+    }
+    if (deletedPageHash && event.detail === deletedPageHash) {
+      event.preventDefault()
       return
     }
     const archiveFilters = {

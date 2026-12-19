@@ -277,6 +277,31 @@ test('delete reports stale builder code and leaves the archive unchanged', async
   }
 })
 
+test('reload identifies the template and exact remaining post data separately after deletion', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-revision-'))
+  const index = path.join(root, 'index.html')
+  const html = (data: string) => `<html><script type="application/json" id="post-data">${data}</script></html>`
+  await fs.writeFile(index, html('[{"id":1},{"id":2}]'))
+  const server = await startArchiveServer(root)
+  const hash = (text: string) => createHash('sha256').update(text).digest('hex')
+  try {
+    const page = await (await fetch(server.url)).text()
+    const template = hash('<html></html>')
+    expect(page).toContain(template)
+    const events = await fetch(server.url + '/archive/reload')
+    const remaining = '[{"id":2}]'
+    const changed = readUntil(events.body, 'event: reload')
+    await fs.writeFile(index, html(remaining))
+    expect(await changed).toContain(`data: ${template}:${hash(remaining)}`)
+    await fs.writeFile(index, html(remaining) + '<!-- updated -->')
+    expect(await (await fetch(server.url)).text()).not.toContain(template)
+  }
+  finally {
+    await server.close()
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
 test('index.html reloads when the file changes and other files stay untouched', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'archive-server-'))
   const indexPath = path.join(root, 'index.html')
