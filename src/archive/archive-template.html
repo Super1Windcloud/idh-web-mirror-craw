@@ -121,6 +121,10 @@
   }
   article { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; min-width: 0; cursor: pointer; }
   article :is(p, h2, span.tag) { cursor: text; }
+  article mark { background: #ffe079; color: #372600; border-radius: 2px; pointer-events: none; }
+  @media (prefers-color-scheme: dark) {
+    article mark { background: #805810; color: #fff6d9; }
+  }
   button.shot {
     display: block;
     width: 100%;
@@ -1360,6 +1364,22 @@
     card.querySelector('.pick').click()
   }
 
+  let searchPattern = null
+
+  function highlightMatches(body) {
+    if (!searchPattern) return
+    for (const field of body.querySelectorAll('.meta, h2, .original a, .tag, .body-copy')) {
+      const text = field.textContent
+      let start = 0
+      for (const match of text.matchAll(searchPattern)) {
+        if (!start) field.textContent = ''
+        field.append(text.slice(start, match.index), element('mark', match[0]))
+        start = match.index + match[0].length
+      }
+      if (start) field.append(text.slice(start))
+    }
+  }
+
   function postCard(post) {
     const key = postKey(post)
     const article = element('article')
@@ -1482,6 +1502,7 @@
       })
       body.append(toggle, photos)
     }
+    highlightMatches(body)
     article.append(body)
     return article
   }
@@ -1909,7 +1930,9 @@
 
   function refreshShown(resetSelection) {
     if (!favoritesReady) return updateStatus()
-    const needle = search.value.trim().toLocaleLowerCase()
+    const query = search.value.trim()
+    const needle = query.toLocaleLowerCase()
+    searchPattern = query ? new RegExp(query.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&'), 'giu') : null
     const ranges = readRanges()
     const validRanges = rangeError.hidden
     const items = []
