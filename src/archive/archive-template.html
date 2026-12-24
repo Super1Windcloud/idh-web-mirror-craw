@@ -214,7 +214,6 @@
     height: 100%;
     object-fit: contain;
     background: #000;
-    pointer-events: none;
   }
   #viewer-status {
     position: absolute;
@@ -1123,6 +1122,7 @@
       previous.setAttribute('aria-hidden', 'true')
     }
     image.id = 'viewer-image'
+    image.draggable = false
     viewerStage.append(image)
     if (reducedMotion.matches || !image.animate) {
       previous?.remove()
