@@ -168,6 +168,32 @@ test('an interrupted manifest rewrite can resume without losing the surviving im
   finally { await fs.rm(root, { recursive: true, force: true }) }
 })
 
+test('a failed HTML commit and failed rollback report both errors and leave deletion replayable', async () => {
+  const root = await fixture()
+  const sources = [{ site: 'idh166.com', id: 1 }]
+  const rename = fs.rename
+  let mergedWrites = 0
+  const fault = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+    if (to === path.join(root, 'index.html')) throw new Error('index unavailable')
+    if (to === path.join(root, 'posts-merged.jsonl') && ++mergedWrites > 1) throw new Error('rollback unavailable')
+    return rename(from, to)
+  })
+  try {
+    await expect(deleteArchivePosts(root, sources)).rejects.toThrow(/index unavailable.*rollback unavailable/)
+    expect(mergedWrites).toBe(2)
+    fault.mockRestore()
+    expect(await deleteArchivePosts(root, sources)).toEqual(sources)
+    await expect(fs.access(path.join(root, '.pending-deletion.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+    const html = await fs.readFile(path.join(root, 'index.html'), 'utf8')
+    expect(html).toContain('kept body')
+    expect(html).not.toContain('unique body')
+  }
+  finally {
+    fault.mockRestore()
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
 test('deleteArchivePosts removes the source record, detail, private image, and page entry', async () => {
   const root = await fixture()
   try {

@@ -1,4 +1,4 @@
-import { writeAtomic } from '../shared/atomic-file.ts'
+import { replaceAtomic, writeAtomic } from '../shared/atomic-file.ts'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -236,14 +236,19 @@ async function commitArchivePair(outDir: string, html: string, posts: readonly u
   if (pendingIndex) await fs.writeFile(pendingIndex, html)
   await writeAtomic(mergedPath, mergedBody)
   try {
-    if (pendingIndex) await fs.rename(pendingIndex, htmlPath)
+    if (pendingIndex) await replaceAtomic(pendingIndex, htmlPath)
     else await writeAtomic(htmlPath, html)
   }
   catch (error) {
-    if (previousMerged !== null)
-      await writeAtomic(mergedPath, previousMerged).catch(() => {})
-    else
-      await fs.rm(mergedPath, { force: true })
+    try {
+      if (previousMerged !== null)
+        await writeAtomic(mergedPath, previousMerged)
+      else
+        await fs.rm(mergedPath, { force: true })
+    }
+    catch (rollbackError) {
+      throw new AggregateError([error, rollbackError], `HTML 发布失败（${error}），合并索引回滚失败（${rollbackError}）`)
+    }
     throw error
   }
 }

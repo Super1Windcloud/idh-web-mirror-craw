@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { writeAtomic } from '../shared/atomic-file.ts'
 
 export const DELETED_POSTS_FILE = 'deleted-posts.jsonl'
 
@@ -93,19 +93,11 @@ export async function recordDeletedPosts(outDir: string, sources: Array<{ site: 
   }
   if (lines.length === 0)
     return
-  await fs.mkdir(path.dirname(file), { recursive: true })
   const previous = await fs.readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT')
       return ''
     throw error
   })
   const separator = previous && !previous.endsWith('\n') ? '\n' : ''
-  const temporary = `${file}.${randomUUID()}.tmp`
-  try {
-    await fs.writeFile(temporary, `${previous}${separator}${lines.join('\n')}\n`, { flag: 'wx' })
-    await fs.rename(temporary, file)
-  }
-  finally {
-    await fs.rm(temporary, { force: true })
-  }
+  await writeAtomic(file, `${previous}${separator}${lines.join('\n')}\n`)
 }

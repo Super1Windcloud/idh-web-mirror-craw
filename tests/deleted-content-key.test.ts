@@ -93,9 +93,10 @@ test('a locked tombstone file survives an atomic replacement failure', async () 
   const file = path.join(root, 'deleted-posts.jsonl')
   const text = '{"site":"idh166.com","id":8}\n'
   await fs.writeFile(file, text)
-  const rename = vi.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error('locked'), { code: 'EPERM' }))
+  const rename = vi.spyOn(fs, 'rename').mockRejectedValue(Object.assign(new Error('locked'), { code: 'EPERM' }))
   try {
     await expect(pruneDeletedContentKeys(root)).rejects.toThrow('locked')
+    expect(rename).toHaveBeenCalledTimes(process.platform === 'win32' ? 7 : 1)
     expect(await fs.readFile(file, 'utf8')).toBe(text)
     expect(await fs.readdir(root)).toEqual(['deleted-posts.jsonl'])
   }
@@ -103,7 +104,7 @@ test('a locked tombstone file survives an atomic replacement failure', async () 
     rename.mockRestore()
     await fs.rm(root, { recursive: true, force: true })
   }
-})
+}, 10_000)
 
 test('prune reads only tombstone candidates and rechecks a replaced detail before removal', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'deleted-content-key-'))

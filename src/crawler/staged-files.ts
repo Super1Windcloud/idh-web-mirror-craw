@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { writeAtomic } from '../shared/atomic-file.ts'
+import { replaceAtomic, writeAtomic } from '../shared/atomic-file.ts'
 import { contentKey, DETAIL_NAME, savedPostResult } from '../posts/post-list-change.ts'
 import { isEmptyListPage } from './list-response.ts'
 
@@ -96,7 +96,7 @@ export async function installSiteFiles(from: string, to: string, mode: 'incremen
     const temp = target + '.' + randomUUID() + '.tmp'
     try {
       await fs.copyFile(staged, temp, fs.constants.COPYFILE_EXCL)
-      await fs.rename(temp, target)
+      await replaceAtomic(temp, target)
     }
     finally { await fs.rm(temp, { force: true }) }
   }

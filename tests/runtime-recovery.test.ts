@@ -843,6 +843,30 @@ test.each([true, false])('a cache write failure preserves publication and later 
   expect(await fs.readFile(path.join(root, 'posts-merged.jsonl'), 'utf8')).toBe('')
 })
 
+test.runIf(process.platform === 'win32')('incremental publication retries sharing violations on both indexes', async () => {
+  const options = await fixture()
+  options.outDir = path.join(options.outDir, 'data')
+  mockSite()
+  const root = await pinArchiveRoot(options.outDir)
+  const blocked = new Map([
+    [path.join(root, 'posts-merged.jsonl'), 'EBUSY'],
+    [path.join(root, 'index.html'), 'EACCES'],
+  ])
+  const rename = fs.rename
+  vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+    const code = blocked.get(String(to))
+    if (code) {
+      blocked.delete(String(to))
+      throw Object.assign(new Error('temporarily busy'), { code })
+    }
+    return rename(from, to)
+  })
+  await crawlAndPublish([host], options)
+  expect(blocked.size).toBe(0)
+  expect(JSON.parse(await fs.readFile(path.join(options.outDir, 'summary.json'), 'utf8')).status).toBe('published')
+  expect(await fs.readFile(path.join(root, 'index.html'), 'utf8')).toContain(post.content)
+})
+
 test('a failed first HTML rename leaves the run unpublished and retryable', async () => {
   const options = await fixture()
   options.outDir = path.join(options.outDir, 'data')

@@ -1,6 +1,7 @@
 import type { Stats } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { writeAtomic } from '../shared/atomic-file.ts'
 import { readDeletedPosts, type DeletedPost } from '../posts/deleted-posts.ts'
 import { findLocalPostIds, incrementalSiteDir, writeIfAbsent } from '../incremental/incremental.ts'
 import type { LastPostNewItem, LastPostNewResponse } from '../posts/last-post-new.ts'
@@ -1212,21 +1213,7 @@ export function comparePostImages(a: PostImageRecord, b: PostImageRecord): numbe
 }
 
 export async function writeMergedPostImages(posts: PostImageRecord[], options: CrawlOptions): Promise<void> {
-  await fs.mkdir(options.outDir, { recursive: true })
   const output = path.join(options.outDir, 'posts-merged.jsonl')
-  const temporary = `${output}.${process.pid}.${Date.now()}.part`
-  await fs.writeFile(temporary, posts.map(post => `${JSON.stringify(post)}\n`).join(''))
-  try {
-    await fs.rename(temporary, output)
-  }
-  catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    if (code !== 'EPERM' && code !== 'EEXIST') {
-      await fs.rm(temporary, { force: true })
-      throw error
-    }
-    await fs.rm(output, { force: true })
-    await fs.rename(temporary, output)
-  }
+  await writeAtomic(output, posts.map(post => `${JSON.stringify(post)}\n`).join(''))
   options.log(`merged ${posts.length} posts -> ${output}`)
 }
