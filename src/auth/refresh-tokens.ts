@@ -1,19 +1,18 @@
 import { existsSync } from 'node:fs'
 import process from 'node:process'
 import { checkAuthToken, formatTokenCheck, type TokenCheck, tokenExpiresAtMs } from './check-tokens.ts'
+import { PREFLIGHT_TIMEOUT_MS } from './preflight.ts'
 import { hasSiteLogin, loginSites, siteAuthEntries } from './login.ts'
 
 const MINUTE = 60_000
 
 export function tokenNeedsRefresh(token: string | undefined, status: TokenCheck['status'], now: number, leadMs: number): boolean {
-  if (status === 'unreachable')
-    return false
   if (!token || status === 'missing' || status === 'rejected')
     return true
   const expiresAt = tokenExpiresAtMs(token)
   if (expiresAt === undefined)
     return false
-  return expiresAt - now <= leadMs
+  return expiresAt <= now || (status !== 'unreachable' && expiresAt - now <= leadMs)
 }
 
 export function sitesDueForLogin(entries: ReturnType<typeof siteAuthEntries>, checks: TokenCheck[], now: number, leadMs: number): string[] {
@@ -104,16 +103,16 @@ async function main(): Promise<void> {
   }
   do {
     const entries = siteAuthEntries()
-    const checks: TokenCheck[] = []
-    for (const entry of entries) {
-      const check = await checkAuthToken(entry)
-      checks.push(check)
+    const checks = await Promise.all(entries.map(entry => checkAuthToken(entry, fetch, PREFLIGHT_TIMEOUT_MS)))
+    for (const check of checks)
       console.log(`[refresh] ${formatTokenCheck(check)}`)
-    }
     const due = sitesDueForLogin(entries, checks, Date.now(), options.leadMs)
     if (due.length > 0) {
       console.log(`[refresh] 重新登录 ${due.join(', ')}`)
       await refreshDue(due)
+    }
+    else if (checks.some(check => check.status === 'unreachable')) {
+      console.warn('[refresh] 部分登录态未能验证，保留现有 token')
     }
     else {
       console.log('[refresh] 无需登录')

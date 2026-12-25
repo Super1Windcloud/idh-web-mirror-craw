@@ -804,6 +804,16 @@ test('failed installation leaves a replayable run and retries JSONL deltas only 
   expect(JSON.parse(await fs.readFile(latest, 'utf8')).publication).toBe('unchanged')
 })
 
+test('native requests retain low-level diagnostics without leaking credentials in reports', async () => {
+  const options = await fixture()
+  const token = 'fixture-secret'
+  vi.stubGlobal('fetch', async () => {
+    throw new TypeError('fetch failed', { cause: Object.assign(new Error('socket closed ' + token), { code: 'ECONNRESET' }) })
+  })
+  const client = new NativeCrawler('https://' + host, options, token)
+  await expect(client.getJson('post/lastPostNew')).rejects.toThrow(/^fetch failed → ECONNRESET socket closed \[redacted\]$/)
+})
+
 test('a failed preflight records a run without publishing', async () => {
   const options = await fixture()
   options.outDir = path.join(options.outDir, 'data')

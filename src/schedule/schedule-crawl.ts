@@ -286,7 +286,7 @@ async function runCrawl(parallelSites: boolean): Promise<number> {
       return code
     }
     const crawlArgs = scheduledCrawlArgs(root, parallelSites)
-    writeLine(`[${new Date().toISOString()}] 开始 just crawl-incremental ${crawlArgs.slice(4).join(' ')}`)
+    writeLine(`[${new Date().toISOString()}] 开始 just crawl-incremental ${crawlArgs.slice(2).join(' ')}`)
     const crawl = spawn(process.execPath, crawlArgs, {
       cwd: root,
       env: envForCrawl(),

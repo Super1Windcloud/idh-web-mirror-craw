@@ -5,6 +5,8 @@ import path from 'node:path'
 import process from 'node:process'
 import { createInterface } from 'node:readline/promises'
 import { parseEnv } from 'node:util'
+import { networkErrorMessage } from '../shared/network-error.ts'
+import { PREFLIGHT_TIMEOUT_MS, waitForPreflightRetry } from './preflight.ts'
 import { CAPTCHA_ATTEMPTS, isCaptchaMismatch, readCaptchaWithGrok } from './login-captcha.ts'
 
 const sites = new Map([
@@ -99,16 +101,29 @@ async function readCaptcha(site: string, file: string, image: Buffer): Promise<s
   }
 }
 
+async function loadCaptcha(url: URL): Promise<Buffer> {
+  for (let attempt = 0; ; attempt++) {
+    let response: Response
+    try {
+      response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(PREFLIGHT_TIMEOUT_MS) })
+      if (response.ok && response.headers.get('content-type')?.startsWith('image/jpeg'))
+        return Buffer.from(await response.arrayBuffer())
+    }
+    catch (error) {
+      const message = `[${url.hostname}] 获取验证码失败：${networkErrorMessage(error)}`
+      if (await waitForPreflightRetry(attempt, message)) continue
+      throw new Error(message)
+    }
+    throw new Error(`[${url.hostname}] Could not load the CAPTCHA image (HTTP ${response.status})`)
+  }
+}
+
 async function submitLogin(site: string, username: string, password: string): Promise<string> {
   const origin = `https://${site}`
   const uuid = randomUUID()
   const captchaUrl = new URL('/api/captcha.jpg', origin)
   captchaUrl.searchParams.set('uuid', uuid)
-  const image = await fetch(captchaUrl, { redirect: 'error', signal: AbortSignal.timeout(20_000) })
-  if (!image.ok || !image.headers.get('content-type')?.startsWith('image/jpeg'))
-    throw new Error(`[${site}] Could not load the CAPTCHA image (HTTP ${image.status})`)
-
-  const bytes = Buffer.from(await image.arrayBuffer())
+  const bytes = await loadCaptcha(captchaUrl)
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'crawl-login-'))
   try {
     const file = path.join(folder, `${site}.jpg`)
@@ -121,6 +136,8 @@ async function submitLogin(site: string, username: string, password: string): Pr
       signal: AbortSignal.timeout(20_000),
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password, uuid, captcha }),
+    }).catch(error => {
+      throw new Error(`[${site}] 登录请求失败：${networkErrorMessage(error, username, password, captcha)}`)
     })
     if (!response.ok)
       throw new Error(`[${site}] Login failed (HTTP ${response.status})`)

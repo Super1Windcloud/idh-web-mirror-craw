@@ -32,6 +32,7 @@ test('a rejected, missing, or soon-expiring token is due for login', () => {
   expect(tokenNeedsRefresh(soon, 'valid', now, 30 * 60_000)).toBe(true)
   expect(tokenNeedsRefresh(later, 'valid', now, 30 * 60_000)).toBe(false)
   expect(tokenNeedsRefresh(soon, 'unreachable', now, 30 * 60_000)).toBe(false)
+  expect(tokenNeedsRefresh(tokenExpiringIn(-1000), 'unreachable', now, 30 * 60_000)).toBe(true)
 })
 
 test('sitesDueForLogin returns only the sites that need a new token', () => {

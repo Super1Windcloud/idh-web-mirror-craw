@@ -1,5 +1,30 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
+import { loginSites } from '../src/auth/login.ts'
 import { captchaFromGrokStdout, grokCaptchaArgs, grokFailureDetail, isCaptchaMismatch, normalizeCaptchaReading } from '../src/auth/login-captcha.ts'
+
+test('offline login retries only the image request before failing with the transport cause', async () => {
+  vi.useFakeTimers()
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  vi.stubEnv('IDH166_LOGIN_USERNAME', 'fixture-user')
+  vi.stubEnv('IDH166_LOGIN_PASSWORD', 'fixture-password')
+  const request = vi.fn(async (_url: URL) => {
+    throw new TypeError('fetch failed', { cause: new Error('ECONNREFUSED') })
+  })
+  vi.stubGlobal('fetch', request)
+  try {
+    const failed = expect(loginSites(['idh166.com'])).rejects.toThrow(/idh166.com.*ECONNREFUSED/)
+    await vi.advanceTimersByTimeAsync(7000)
+    await failed
+    expect(request).toHaveBeenCalledTimes(3)
+    expect(request.mock.calls.every(([url]) => url.pathname === '/api/captcha.jpg')).toBe(true)
+  }
+  finally {
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+    warn.mockRestore()
+    vi.useRealTimers()
+  }
+})
 
 test('a grok JSON result becomes the captcha characters', () => {
   expect(captchaFromGrokStdout('{"text":" bnm6 ","stopReason":"end_turn"}')).toBe('bnm6')

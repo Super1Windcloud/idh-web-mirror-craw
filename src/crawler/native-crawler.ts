@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { networkErrorMessage } from '../shared/network-error.ts'
 
 export interface RequestOptions {
   concurrency: number
@@ -100,6 +101,11 @@ export class NativeCrawler {
     const started = performance.now()
     try {
       return await request(metrics)
+    }
+    catch (error) {
+      if (error instanceof Error && error.cause)
+        throw new Error(networkErrorMessage(error, this.siteToken))
+      throw error
     }
     finally {
       metrics.operationMs += performance.now() - started
