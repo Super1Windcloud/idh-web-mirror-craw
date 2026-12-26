@@ -507,6 +507,7 @@
   let viewerFrames = []
   let viewerIndex = 0
   let viewerWheel = 0
+  let viewerZoom = 1
   let deleting = false
   let reloadPending = false
   let deletedPageHash = null
@@ -1119,6 +1120,7 @@
   }
 
   function showViewerImage(image) {
+    viewerZoom = 1
     const previous = viewerStage.lastElementChild
     if (previous) {
       previous.previousElementSibling?.remove()
@@ -1521,11 +1523,40 @@
       busyText.focus()
   }
 
+  function zoomViewer(event, delta) {
+    const image = viewerStage.lastElementChild
+    if (!image || closingViewer || !delta) return
+    const zoom = Math.max(0.25, Math.min(5, viewerZoom * Math.exp(-delta / 600)))
+    if (zoom === viewerZoom) return
+    viewerFade?.finish()
+    const rect = image.getBoundingClientRect()
+    const width = viewer.clientWidth
+    const height = viewer.clientHeight
+    const fit = Math.min(width / image.naturalWidth, height / image.naturalHeight)
+    // Anchor to the pointer inside the fitted image, excluding letterbox margins.
+    function offset(pointer, start, size, fitted) {
+      const limit = fitted * Math.max(0, zoom - 1) / 2
+      const shift = pointer - size / 2 - (pointer - start - size * viewerZoom / 2) * zoom / viewerZoom
+      return Math.max(-limit, Math.min(limit, shift)) / size * 100
+    }
+    const x = offset(event.clientX, rect.left, width, image.naturalWidth * fit)
+    const y = offset(event.clientY, rect.top, height, image.naturalHeight * fit)
+    image.style.transform = 'translate(' + x + '%, ' + y + '%) scale(' + zoom + ')'
+    viewerZoom = zoom
+    const count = (displayedFrame.imageIndex + 1) + ' / ' + displayedFrame.imageCount
+    viewerCount.textContent = count + ' · ' + Math.round(zoom * 100) + '%'
+  }
+
   viewer.addEventListener('wheel', (event) => {
     if (viewer.hidden)
       return
     event.preventDefault()
     const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? window.innerHeight : 1
+    if (event.ctrlKey) {
+      viewerWheel = 0
+      zoomViewer(event, event.deltaY * scale)
+      return
+    }
     viewerWheel += event.deltaY * scale
     if (Math.abs(viewerWheel) < 60)
       return
